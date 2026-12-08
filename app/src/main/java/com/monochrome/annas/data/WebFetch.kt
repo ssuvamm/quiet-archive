@@ -73,11 +73,10 @@ object WebFetch {
         val activity = activityContext as? android.app.Activity ?: return
         try {
             val content = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
-            webView.layoutParams = android.view.ViewGroup.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            content.addView(webView)
+            verificationCancelled = false
+            val frame = buildVerificationFrame(activity, webView)
+            content.addView(frame)
+            verificationFrame = frame
             webView.requestFocus()
             verification.value = true
             android.util.Log.d("WebFetch", "verification: session WebView surfaced to the user")
@@ -86,12 +85,112 @@ object WebFetch {
         }
     }
 
+    /** Back pressed (or CANCEL) while the site check is showing. */
+    fun cancelVerification() {
+        val view = web ?: return
+        verificationCancelled = true
+        hideVerification(view)
+    }
+
+    /** Set by the overlay's CANCEL button; [settle] gives up on its next poll. */
+    @Volatile
+    private var verificationCancelled = false
+    private var verificationFrame: android.view.View? = null
+
+    /**
+     * The site's check page alone gives no way out and no explanation, so it is
+     * framed by a native header: what this is, and a CANCEL that hands control
+     * back to the app (the pending search then fails with a friendly message).
+     */
+    private fun buildVerificationFrame(
+        activity: android.app.Activity,
+        webView: WebView,
+    ): android.view.View {
+        // Follow the app's own theme choice, not just the phone's.
+        val systemDark = (activity.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val dark = when (ThemeController.mode.value) {
+            "dark" -> true
+            "light" -> false
+            else -> systemDark
+        }
+        val bg = if (dark) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+        val fg = if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+        // Same palette and type as the app's Compose theme.
+        val muted = if (dark) 0xFF9A9A9A.toInt() else 0xFF666666.toInt()
+        val hairline = if (dark) 0xFF1C1C1C.toInt() else 0xFFEAEAEA.toInt()
+        val density = activity.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        val MATCH = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        val WRAP = android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+
+        val root = android.widget.LinearLayout(activity).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+            isClickable = true // swallow touches meant for the app underneath
+            layoutParams = android.widget.FrameLayout.LayoutParams(MATCH, MATCH)
+        }
+        // Keep the header clear of the status bar / cutout.
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            @Suppress("DEPRECATION")
+            v.setPadding(0, insets.systemWindowInsetTop, 0, insets.systemWindowInsetBottom)
+            insets
+        }
+        val header = android.widget.LinearLayout(activity).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(12), dp(8), dp(12))
+        }
+        val texts = android.widget.LinearLayout(activity).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+        }
+        texts.addView(android.widget.TextView(activity).apply {
+            text = "Quick check from the site"
+            setTextColor(fg)
+            textSize = 20f
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD)
+        })
+        texts.addView(android.widget.TextView(activity).apply {
+            text = "Anna's Archive wants to confirm you're a person. Complete the check below and your search continues by itself."
+            setTextColor(muted)
+            textSize = 13f
+            setPadding(0, dp(4), 0, 0)
+        })
+        header.addView(texts, android.widget.LinearLayout.LayoutParams(0, WRAP, 1f))
+        header.addView(android.widget.TextView(activity).apply {
+            text = "CANCEL"
+            setTextColor(fg)
+            textSize = 12f
+            letterSpacing = 0.07f
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+            gravity = android.view.Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(64)
+            setPadding(dp(16), 0, dp(16), 0)
+            contentDescription = "Cancel the site check"
+            val ripple = android.util.TypedValue()
+            activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
+            setBackgroundResource(ripple.resourceId)
+            setOnClickListener { cancelVerification() }
+        })
+        root.addView(header, android.widget.LinearLayout.LayoutParams(MATCH, WRAP))
+        root.addView(android.view.View(activity).apply { setBackgroundColor(hairline) },
+            android.widget.LinearLayout.LayoutParams(MATCH, maxOf(1, dp(1) / 2)))
+        (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+        root.addView(webView, android.widget.LinearLayout.LayoutParams(MATCH, 0, 1f))
+        root.requestApplyInsets()
+        return root
+    }
+
     /** Take the session WebView back off the screen (idempotent). */
     private fun hideVerification(webView: WebView) {
         if (!verification.value) return
         try {
             (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+            verificationFrame?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
         } catch (_: Exception) {}
+        verificationFrame = null
         verification.value = false
         android.util.Log.d("WebFetch", "verification: cleared — session WebView hidden")
     }
@@ -487,6 +586,10 @@ object WebFetch {
         lastSettleSurfaced = false
         while (System.currentTimeMillis() < deadline) {
             kotlinx.coroutines.delay(700)
+            if (surfaced && verificationCancelled) {
+                hideVerification(webView)
+                throw java.io.IOException("Site check cancelled. Search again when you're ready.")
+            }
             val state = runCatching {
                 org.json.JSONObject(jsUnescape(eval(webView, STATE_JS)) ?: "{}")
             }.getOrNull() ?: continue

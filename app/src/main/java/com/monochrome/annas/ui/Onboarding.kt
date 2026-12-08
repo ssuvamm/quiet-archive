@@ -1,5 +1,7 @@
 package com.monochrome.annas.ui
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,6 +28,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -33,6 +38,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.systemBarsPadding
 import com.monochrome.annas.data.*
 import kotlinx.coroutines.delay
 
@@ -67,8 +73,36 @@ fun OnboardingScreen(onFinish: () -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        when (step) {
+    androidx.activity.compose.BackHandler(enabled = step == 2) { step = 1 }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // The step counter is its own row, so scrolled content never runs under it.
+        // The splash is black whatever the theme: light status icons on it.
+        if (step == 0) SystemBarIcons(lightBackground = false)
+        // Fades and grows in with step 1 rather than popping in mid-crossfade.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = step > 0,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(400)) +
+                androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(400)),
+        ) {
+            MonoLabel("STEP ${step.coerceAtLeast(1)} OF 2", modifier = Modifier.statusBarsPadding().padding(top = 20.dp, bottom = 4.dp))
+        }
+        androidx.compose.animation.AnimatedContent(
+            targetState = step,
+            modifier = Modifier.weight(1f),
+            transitionSpec = {
+                // The splash simply fades away; the two steps slide.
+                if (initialState == 0) {
+                    return@AnimatedContent androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(400)) togetherWith
+                        androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300))
+                }
+                val forward = targetState > initialState
+                (androidx.compose.animation.slideInHorizontally { if (forward) it / 5 else -it / 5 } + androidx.compose.animation.fadeIn()) togetherWith
+                    (androidx.compose.animation.slideOutHorizontally { if (forward) -it / 8 else it / 8 } + androidx.compose.animation.fadeOut())
+            },
+            label = "onboarding",
+        ) { shown ->
+        when (shown) {
             0 -> Box(Modifier.fillMaxSize().background(Color.Black)) {
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     LogoMark()
@@ -78,53 +112,66 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                     Text("A quiet place for books.", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF9A9A9A), textAlign = TextAlign.Center)
                 }
             }
-            1 -> Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            1 -> Column(Modifier.fillMaxSize().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp, vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 LogoMark(size = 64.dp, color = onBg)
                 Spacer(Modifier.height(24.dp))
                 Text("Choose your theme", style = MaterialTheme.typography.headlineLarge, color = onBg, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
-                Text("You can change this later in Settings.", style = MaterialTheme.typography.bodySmall, color = muted, textAlign = TextAlign.Center)
+                Text("Light, dark, or match your phone.", style = MaterialTheme.typography.bodySmall, color = muted, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(32.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     listOf("system", "light", "dark").forEach { t ->
                         GhostButton(
-                            t.uppercase(),
+                            if (t == "system") "AUTO" else t.uppercase(),
                             onClick = {
                                 theme = t
                                 // Live preview: retheme the whole screen immediately,
                                 // same mechanism the Settings page uses.
                                 ThemeController.set(t)
                             },
-                            modifier = Modifier
+                            selected = theme == t,
+                            icon = if (theme == t) MonoIcons.Check else null,
                         )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
-                MonoLabel("SELECTED: $theme")
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    if (theme == "system") "Auto follows your phone's light or dark setting." else "You can change this any time.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted,
+                    textAlign = TextAlign.Center,
+                )
                 Spacer(Modifier.height(40.dp))
-                GhostButton("CONTINUE", onClick = {
+                PrimaryButton("CONTINUE", onClick = {
                     context.setThemeMode(theme)
                     ThemeController.set(theme)
                     step = 2
                 }, modifier = Modifier.fillMaxWidth())
             }
-            else -> Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            else -> Column(Modifier.fillMaxSize().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp, vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 LogoMark(size = 64.dp, color = onBg)
                 Spacer(Modifier.height(24.dp))
                 Text("Where should books live?", style = MaterialTheme.typography.headlineLarge, color = onBg, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
                 Text("Downloads go to your phone's Download folder unless you pick another one.", style = MaterialTheme.typography.bodySmall, color = muted, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(32.dp))
-                GhostButton("PICK A FOLDER", { launcher.launch(null) }, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(12.dp))
-                GhostButton("USE THE DOWNLOAD FOLDER", {
+                // The default needs no permission, so it is the main action.
+                PrimaryButton("USE THE DOWNLOAD FOLDER", {
                     context.setFolderUri(null)
                     context.setOnboarded(true)
                     onFinish()
                 }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(12.dp))
+                GhostButton("PICK ANOTHER FOLDER", { launcher.launch(null) }, modifier = Modifier.fillMaxWidth(), icon = MonoIcons.Folder)
                 Spacer(Modifier.height(16.dp))
-                MonoLabel("You can change this later in Settings.")
+                Text("You can change this later in Settings.", style = MaterialTheme.typography.bodySmall, color = muted)
+                Spacer(Modifier.height(20.dp))
+                SmallAction("‹ BACK", color = muted) { step = 1 }
             }
+        }
         }
     }
 }

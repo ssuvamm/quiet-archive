@@ -1,7 +1,53 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn clean(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.contains('&') { decode_entities(&joined) } else { joined }
+}
+
+/// Some catalog metadata arrives double-escaped (`&amp;quot;` in the page),
+/// so after the HTML parse the text still reads `&quot;`. Decode the common
+/// leftovers once more so titles show real punctuation.
+pub fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let end = tail.find(';').filter(|&e| e <= 10);
+        let decoded = end.and_then(|e| {
+            let name = &tail[1..e];
+            let ch = match name {
+                "quot" => Some('"'),
+                "amp" => Some('&'),
+                "apos" => Some('\''),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "nbsp" => Some(' '),
+                _ if name.starts_with("#x") || name.starts_with("#X") =>
+                    u32::from_str_radix(&name[2..], 16).ok().and_then(char::from_u32),
+                _ if name.starts_with('#') => name[1..].parse::<u32>().ok().and_then(char::from_u32),
+                _ => None,
+            };
+            ch.map(|c| (c, e))
+        });
+        match decoded {
+            Some((c, e)) => { out.push(c); rest = &tail[e + 1..]; }
+            None => { out.push('&'); rest = &tail[1..]; }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod entity_tests {
+    use super::*;
+    #[test]
+    fn decodes_leftover_entities() {
+        assert_eq!(clean("Tolkien's &quot;The  Hobbit&quot;"), "Tolkien's \"The Hobbit\"");
+        assert_eq!(clean("A &amp; B &#39;c&#x27; & d"), "A & B 'c' & d");
+    }
 }
 
 pub fn now_ms() -> i64 {

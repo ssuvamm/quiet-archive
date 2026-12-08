@@ -69,6 +69,9 @@ object Reader {
 
     fun isPdf(item: LibraryItem): Boolean = extensionOf(item) == "pdf"
 
+    /** Formats whose text can be read aloud / turned into an audiobook (not PDF). */
+    fun canNarrate(item: LibraryItem): Boolean = isReadable(item) && !isPdf(item)
+
     fun isAudio(item: LibraryItem): Boolean =
         extensionOf(item) in AUDIO_EXT || item.mime.startsWith("audio/")
 

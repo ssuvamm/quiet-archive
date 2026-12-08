@@ -1,5 +1,6 @@
 package com.monochrome.annas.ui
 
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,52 +50,98 @@ fun ListenScreen(
     vm: AppViewModel,
     onListen: (LibraryItem) -> Unit,
     onFindBooks: () -> Unit,
+    onOpenBook: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val library by vm.library.collectAsState()
+    // Re-read saved listening places whenever the screen comes back or the
+    // playing book changes, so "Resume at" and the order stay current.
+    val nowPlaying by com.monochrome.annas.data.AudioController.nowPlaying.collectAsState()
+    var resumeTick by remember { mutableStateOf(0) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumeTick++ }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val positions = remember(library, nowPlaying, resumeTick) { library.associate { it.id to context.getAudioPosition(it.id) } }
     val links = vm.audioLinks
     val listenable = library
         .filter { Reader.isAudio(it) || it.id in links }
-        .sortedByDescending { context.getAudioPosition(it.id) > 0 }
-    val convertible = library.filter { !Reader.isAudio(it) && Reader.isReadable(it) && it.id !in links }
+        .sortedByDescending { (positions[it.id] ?: 0L) > 0 }
+    val convertible = library.filter { Reader.canNarrate(it) && it.id !in links }
     var picker by remember { mutableStateOf(false) }
     var toDelete by remember { mutableStateOf<LibraryItem?>(null) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(18.dp))
-        Text("Listen", style = MaterialTheme.typography.displayMedium)
-        Text(
-            "Audiobooks made from your books, and audio files you downloaded.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        val canMake = convertible.any { !vm.isAudiobookPending(it.id) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Listen", style = MaterialTheme.typography.displayMedium)
+                Text(
+                    "Audiobooks made from your books, and audio files you downloaded.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // Once there is something to listen to, the list is the focus and
+            // making another becomes a compact header action.
+            if (listenable.isNotEmpty() && canMake) {
+                Spacer(Modifier.width(8.dp))
+                GhostButton("NEW", { picker = true }, icon = MonoIcons.Add)
+            }
+        }
         Spacer(Modifier.height(14.dp))
-        PrimaryButton(
-            "MAKE AN AUDIOBOOK",
-            { picker = true },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = convertible.any { !vm.isAudiobookPending(it.id) },
-            icon = MonoIcons.Headphones,
-        )
-        if (convertible.isEmpty() && library.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            MonoLabel("Every readable book already has an audiobook")
+        val anyPendingTop = vm.audiobookCurrent != null || vm.audiobookQueue.isNotEmpty()
+        // While the only convertible books are already being made, the
+        // disabled button would just be noise above BEING MADE.
+        if (listenable.isEmpty() && library.isNotEmpty() && (canMake || !anyPendingTop)) {
+            PrimaryButton(
+                "MAKE AN AUDIOBOOK",
+                { picker = true },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = canMake,
+                icon = MonoIcons.Headphones,
+            )
+            val anyPending = vm.audiobookCurrent != null || vm.audiobookQueue.isNotEmpty()
+            if (!canMake && !anyPending) {
+                Spacer(Modifier.height(6.dp))
+                MonoLabel("Download an EPUB, FB2 or TXT book to make an audiobook", maxLines = 2)
+            }
         }
 
-        LazyColumn(Modifier.fillMaxSize()) {
-            val pending = buildList {
-                vm.audiobookCurrent?.let { id -> library.firstOrNull { it.id == id }?.let { add(it to true) } }
-                vm.audiobookQueue.forEach { add(it to false) }
-            }
+        val pending = buildList {
+            vm.audiobookCurrent?.let { id -> library.firstOrNull { it.id == id }?.let { add(it to true) } }
+            vm.audiobookQueue.forEach { add(it to false) }
+        }
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        androidx.compose.runtime.LaunchedEffect(vm.scrollToTop) { if (vm.scrollToTop > 0) listState.animateScrollToItem(0) }
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
             if (pending.isNotEmpty()) {
                 item { SectionHeader("BEING MADE") }
                 items(pending, key = { "q-" + it.first.id }) { (item, current) ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val url = item.bookUrl
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .then(if (url != null) Modifier.clickable(onClickLabel = "Open book details") { onOpenBook(url) } else Modifier)
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         CoverImage(item.cover, 36.dp, 54.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            MonoLabel(if (current) vm.audiobookProgress.ifBlank { "Starting…" } else "Waiting in queue")
+                            MonoLabel(if (current) vm.audiobookProgress.ifBlank { "Starting…" } else "Waiting in queue", maxLines = 2)
+                            if (current) {
+                                Spacer(Modifier.height(6.dp))
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = { vm.audiobookFraction },
+                                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.outlineVariant,
+                                )
+                            }
                         }
                         if (current) SmallAction("STOP") { vm.cancelAudiobookify() }
                         else SmallAction("REMOVE") { vm.removeFromAudiobookQueue(item.id) }
@@ -108,16 +155,22 @@ fun ListenScreen(
                 item {
                     EmptyState(
                         "Nothing to listen to yet",
-                        if (library.isEmpty()) "Download a book first, then come back here to turn it into an audiobook."
-                        else "Tap MAKE AN AUDIOBOOK to have this phone read one of your books aloud into an audio file.",
-                        action = if (library.isEmpty()) ({ GhostButton("FIND A BOOK", onFindBooks) }) else null,
+                        when {
+                            library.isEmpty() -> "Download a book first, then come back here to turn it into an audiobook."
+                            pending.isNotEmpty() -> "Your audiobook will appear here as soon as it's ready."
+                            !canMake && pending.isEmpty() -> "Audiobooks are made from EPUB, FB2 or TXT books. Download one, then make it here."
+                            else -> "Tap MAKE AN AUDIOBOOK to have this phone read one of your books aloud into an audio file."
+                        },
+                        action = if (library.isEmpty()) ({ PrimaryButton("FIND A BOOK", onFindBooks, icon = MonoIcons.Search) }) else null,
                     )
                 }
             } else {
                 items(listenable, key = { "a-" + it.id }) { item ->
                     AudiobookRow(
                         item = item,
-                        resumeMs = context.getAudioPosition(item.id),
+                        resumeMs = positions[item.id] ?: 0L,
+                        format = (if (Reader.isAudio(item)) item.format else links[item.id]?.substringAfterLast('.', ""))
+                            ?.takeIf { it.length in 2..4 }?.uppercase(),
                         generated = !Reader.isAudio(item),
                         onPlay = { onListen(item) },
                         onDelete = { toDelete = item },
@@ -150,22 +203,23 @@ fun ListenScreen(
                     if (generated) "The audio file is removed. The book stays in your library, so you can make it again."
                     else "The file is removed from your phone and your library.",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                SmallAction("DELETE", onClick = {
                     if (generated) vm.deleteAudiobook(item) else vm.deleteItem(item)
                     toDelete = null
-                }) { Text("DELETE", style = MaterialTheme.typography.labelLarge) }
+                })
             },
-            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("CANCEL", style = MaterialTheme.typography.labelLarge) } },
+            dismissButton = { SmallAction("CANCEL", color = MaterialTheme.colorScheme.onSurfaceVariant, onClick = { toDelete = null }) },
             containerColor = MaterialTheme.colorScheme.surface,
         )
     }
 }
 
 @Composable
-private fun AudiobookRow(item: LibraryItem, resumeMs: Long, generated: Boolean, onPlay: () -> Unit, onDelete: () -> Unit) {
+private fun AudiobookRow(item: LibraryItem, resumeMs: Long, format: String?, generated: Boolean, onPlay: () -> Unit, onDelete: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clickable { onPlay() }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         CoverImage(item.cover, 44.dp, 66.dp)
@@ -176,17 +230,13 @@ private fun AudiobookRow(item: LibraryItem, resumeMs: Long, generated: Boolean, 
                 Text(item.authors.joinToString(", "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.height(4.dp))
-            MonoLabel(
-                listOfNotNull(
-                    if (generated) "Made from your book" else "Audio file",
-                    if (resumeMs > 0) "Resume at ${formatClock(resumeMs)}" else null,
-                ).joinToString("  ·  "),
-                color = if (resumeMs > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // Only the resume point is emphasised; the description stays muted.
+            MonoLabel(listOfNotNull(if (generated) "Made from your book" else "Audio file", format).joinToString("  ·  "))
+            if (resumeMs > 0) MonoLabel("Resume at ${formatClock(resumeMs)}", color = MaterialTheme.colorScheme.primary)
         }
-        IconButton(onClick = onPlay) { Icon(MonoIcons.Play, contentDescription = "Play", tint = MaterialTheme.colorScheme.onSurface) }
+        IconButton(onClick = onPlay) { Icon(MonoIcons.Play, contentDescription = "Play ${item.title}", tint = MaterialTheme.colorScheme.onSurface) }
         Box {
-            IconButton(onClick = { menuOpen = true }) { Icon(MonoIcons.More, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            IconButton(onClick = { menuOpen = true }) { Icon(MonoIcons.More, contentDescription = "More options for ${item.title}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 MenuEntry(if (generated) "Delete audiobook" else "Delete audio file") { menuOpen = false; onDelete() }
             }
@@ -195,58 +245,69 @@ private fun AudiobookRow(item: LibraryItem, resumeMs: Long, generated: Boolean, 
 }
 
 /** Choose which books to convert; they are made one after another. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun AudiobookPicker(books: List<LibraryItem>, onDismiss: () -> Unit, onStart: (List<LibraryItem>) -> Unit) {
     val chosen = remember { mutableStateListOf<String>() }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Make audiobooks", style = MaterialTheme.typography.titleMedium) },
-        text = {
-            Column {
-                Text(
-                    "Pick the books to convert. Each is read aloud by the voice engine chosen in Settings and saved next to the book. This runs in the background and can take a while for long books.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                if (books.isEmpty()) {
-                    Text("No books left to convert.", style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SmallAction("SELECT ALL") { chosen.clear(); chosen.addAll(books.map { it.id }) }
-                        SmallAction("CLEAR") { chosen.clear() }
-                    }
-                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                        items(books, key = { it.id }) { book ->
-                            val checked = book.id in chosen
-                            Row(
-                                Modifier.fillMaxWidth().clickable { if (checked) chosen.remove(book.id) else chosen.add(book.id) }.padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { if (it) chosen.add(book.id) else chosen.remove(book.id) },
-                                    colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary),
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text(book.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    MonoLabel("${book.format.uppercase()} · ${formatBytes(book.size)}")
-                                }
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(horizontal = 20.dp)) {
+            Text("Make audiobooks", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Pick books to convert. Each is read aloud by the voice chosen in Settings and saved next to the book. It runs in the background — long books take a while.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            if (books.isEmpty()) {
+                Text("No books left to convert.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 16.dp))
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MonoLabel("${chosen.size} of ${books.size} selected", modifier = Modifier.weight(1f))
+                    if (chosen.size < books.size) SmallAction("SELECT ALL") { chosen.clear(); chosen.addAll(books.map { it.id }) }
+                    else SmallAction("CLEAR") { chosen.clear() }
+                }
+                LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                    items(books, key = { it.id }) { book ->
+                        val checked = book.id in chosen
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .toggleable(value = checked, role = androidx.compose.ui.semantics.Role.Checkbox) { on -> if (on) chosen.add(book.id) else chosen.remove(book.id) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = null,
+                                colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary, checkmarkColor = MaterialTheme.colorScheme.onPrimary),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            CoverImage(book.cover, 30.dp, 44.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(book.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                MonoLabel("${book.format.ifBlank { Reader.extensionOf(book) }.uppercase()} · ${formatBytes(book.size)}")
                             }
                         }
+                        Hairline()
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onStart(books.filter { it.id in chosen }) },
-                enabled = chosen.isNotEmpty(),
-            ) { Text(if (chosen.isEmpty()) "START" else "START (${chosen.size})", style = MaterialTheme.typography.labelLarge) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("CANCEL", style = MaterialTheme.typography.labelLarge) } },
-        containerColor = MaterialTheme.colorScheme.surface,
-    )
+            Hairline()
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhostButton(if (books.isEmpty()) "CLOSE" else "CANCEL", onDismiss, modifier = Modifier.weight(1f))
+                if (books.isNotEmpty()) PrimaryButton(
+                    if (chosen.isEmpty()) "START" else "START ${chosen.size}",
+                    { onStart(books.filter { it.id in chosen }) },
+                    modifier = Modifier.weight(1f),
+                    enabled = chosen.isNotEmpty(),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
 }
 
 fun formatClock(ms: Long): String {

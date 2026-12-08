@@ -227,11 +227,28 @@ fun Context.addSearchHistory(query: String) {
     if (clean.isBlank()) return
     val list = getSearchHistory().filter { !it.equals(clean, true) }.toMutableList()
     list.add(0, clean)
-    sp().edit().putString("search_history", JSONArray(list.take(12)).toString()).apply()
+    // Cap the unpinned ones only: a pinned search is never pushed out.
+    // Pins match case-insensitively, and follow the newest spelling.
+    val oldPins = getPinnedSearches()
+    val wasPinned = oldPins.any { it.equals(clean, true) }
+    val pins = if (wasPinned) oldPins.filter { !it.equals(clean, true) } + clean else oldPins.toList()
+    fun pinned(q: String) = pins.any { it.equals(q, true) }
+    var unpinned = 0
+    val kept = list.filter { q -> pinned(q) || unpinned++ < 12 }
+    sp().edit()
+        .putString("search_history", JSONArray(kept).toString())
+        .putString("search_pins", JSONArray(pins).toString())
+        .apply()
 }
 
+/** Clears recent searches but keeps the pinned ones. */
 fun Context.clearSearchHistory() {
-    sp().edit().putString("search_history", "[]").apply()
+    val pins = getPinnedSearches()
+    val kept = getSearchHistory().filter { q -> pins.any { it.equals(q, true) } }
+    sp().edit()
+        .putString("search_history", JSONArray(kept).toString())
+        .putString("search_pins", JSONArray(kept).toString())
+        .apply()
 }
 
 fun Context.getPinnedSearches(): Set<String> {
@@ -244,13 +261,18 @@ fun Context.getPinnedSearches(): Set<String> {
 
 fun Context.toggleSearchPin(query: String) {
     val pins = getPinnedSearches().toMutableSet()
-    if (!pins.add(query)) pins.remove(query)
+    val existing = pins.filter { it.equals(query, true) }
+    if (existing.isNotEmpty()) pins.removeAll(existing.toSet()) else pins.add(query)
     sp().edit().putString("search_pins", JSONArray(pins).toString()).apply()
 }
 
 fun Context.removeSearchHistory(query: String) {
     val list = getSearchHistory().filter { !it.equals(query, true) }
-    sp().edit().putString("search_history", JSONArray(list).toString()).apply()
+    val pins = getPinnedSearches().filter { !it.equals(query, true) }
+    sp().edit()
+        .putString("search_history", JSONArray(list).toString())
+        .putString("search_pins", JSONArray(pins).toString())
+        .apply()
 }
 
 // ---- Downloads ----------------------------------------------------------

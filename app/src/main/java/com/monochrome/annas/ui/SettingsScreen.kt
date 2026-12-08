@@ -1,5 +1,7 @@
 package com.monochrome.annas.ui
 
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.systemBarsPadding
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,7 +58,7 @@ private fun DonateRow(title: String, id: String, url: String) {
         Text(title, style = MaterialTheme.typography.titleSmall)
         MonoLabel(id, modifier = Modifier.padding(top = 2.dp))
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GhostButton("PAY", onClick = {
                 val opened = try {
                     context.startActivity(
@@ -65,7 +67,7 @@ private fun DonateRow(title: String, id: String, url: String) {
                     )
                     true
                 } catch (_: Exception) { false }
-                if (!opened) android.widget.Toast.makeText(context, "No app can open this link", android.widget.Toast.LENGTH_SHORT).show()
+                if (!opened) android.widget.Toast.makeText(context, "No app on this phone can open that link.", android.widget.Toast.LENGTH_SHORT).show()
             })
             GhostButton("COPY ID", onClick = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -100,7 +102,7 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
                 backupStatus = try {
                     val count = Backup.export(context, uri)
                     "Backup saved · $count books"
-                } catch (e: Exception) { "Backup failed: ${e.message}" }
+                } catch (e: Exception) { android.util.Log.w("Settings", "backup", e); "Backup failed. Pick a folder you can write to and try again." }
             }
         }
     }
@@ -112,7 +114,7 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
                     vm.refreshLibrary()
                     vm.refreshAudioLinks()
                     "Restored $count books"
-                } catch (e: Exception) { "Restore failed: ${e.message}" }
+                } catch (e: Exception) { android.util.Log.w("Settings", "restore", e); "Restore failed. Choose a Quiet Archive backup file (.json)." }
             }
         }
     }
@@ -142,6 +144,9 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
     fun cacheSize(): Long = listOf("covers", "search", "downloads", "tts", "reader")
         .sumOf { name -> context.cacheDir.resolve(name).walkTopDown().filter { it.isFile }.sumOf { it.length() } }
     androidx.compose.runtime.LaunchedEffect(Unit) {
+        // Show the account state straight away instead of an empty status.
+        val cookie = runCatching { android.webkit.CookieManager.getInstance().getCookie(context.getBaseUrl()) }.getOrNull().orEmpty()
+        loginStatus = if (cookie.contains("aa_account", ignoreCase = true) || cookie.contains("account", ignoreCase = true)) "Signed in" else "Not signed in"
         cacheInfo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { formatBytes(cacheSize()) }
     }
 
@@ -151,7 +156,7 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
 
         SectionHeader("APPEARANCE")
         SettingRow("Theme", "Light, dark, or match the phone") {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("system" to "AUTO", "light" to "LIGHT", "dark" to "DARK").forEach { (key, label) ->
                     FilterChip(label, theme == key) { theme = key; context.setThemeMode(key); ThemeController.set(key) }
                 }
@@ -164,12 +169,10 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
             GhostButton("CHANGE", { folderPicker.launch(null) })
         }
         if (folder != null) {
-            SmallAction("USE THE DOWNLOAD FOLDER INSTEAD") { context.setFolderUri(null); folder = null }
+            SmallAction("USE THE DOWNLOAD FOLDER INSTEAD", modifier = Modifier.offset(x = (-10).dp)) { context.setFolderUri(null); folder = null }
         }
         Hairline()
-        SettingRow("Wi-Fi only", "Wait for Wi-Fi before downloading") {
-            androidx.compose.material3.Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it; context.setWifiOnly(it) })
-        }
+        SwitchRow("Wi-Fi only", "Wait for Wi-Fi before downloading", wifiOnly) { wifiOnly = it; context.setWifiOnly(it) }
         Hairline()
 
         SectionHeader("LISTENING")
@@ -183,14 +186,14 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GhostButton("GET PIPER", { openUrl(context, "https://play.google.com/store/search?q=piper%20tts&c=apps") })
             GhostButton("GET RHVOICE", { openUrl(context, "https://play.google.com/store/search?q=rhvoice&c=apps") })
         }
         Spacer(Modifier.height(8.dp))
         Hairline()
         SettingRow("Audiobook files", if (audioFormat == "m4a") "M4A — about 10× smaller" else "WAV — uncompressed, very large") {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip("M4A", audioFormat == "m4a") { audioFormat = "m4a"; context.setAudioFormat("m4a") }
                 FilterChip("WAV", audioFormat == "wav") { audioFormat = "wav"; context.setAudioFormat("wav") }
             }
@@ -204,14 +207,14 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
-        GhostButton("SIGN IN", { showSignIn = true }, modifier = Modifier.fillMaxWidth())
-        if (loginStatus.isNotBlank()) MonoLabel(loginStatus, modifier = Modifier.padding(top = 6.dp))
-        Spacer(Modifier.height(8.dp))
+        SettingRow("Account", loginStatus.ifBlank { "Checking…" }) {
+            GhostButton(if (loginStatus.startsWith("Signed in") || loginStatus.startsWith("Session")) "MANAGE" else "SIGN IN", { showSignIn = true })
+        }
         Hairline()
 
         SectionHeader("LIBRARY")
         SettingRow("Backup", "Bookmarks, reading places, audiobook links and settings. Book files stay on the phone.") {}
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GhostButton("SAVE BACKUP", { backupExport.launch("quiet-archive-backup.json") }, modifier = Modifier.weight(1f))
             GhostButton("RESTORE", { backupImport.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.weight(1f))
         }
@@ -228,18 +231,30 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
         Text("Change only if the default address stops working.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            SearchField(value = baseUrl, onValue = { baseUrl = it }, onSearch = {}, placeholder = "https://annas-archive.gl", modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(8.dp))
-            GhostButton("SAVE", {
-                val v = baseUrl.trim().trimEnd('/').ifBlank { "https://annas-archive.gl" }
+            val focus = androidx.compose.ui.platform.LocalFocusManager.current
+            val saveAddress = {
+                focus.clearFocus()
+                val v = baseUrl.trim().trimEnd('/').ifBlank { "https://annas-archive.gl" }.let { if (it.startsWith("http")) it else "https://$it" }
                 baseUrl = v
                 context.setBaseUrl(v)
                 try { com.monochrome.annas.Native.setBaseUrl(v) } catch (_: Exception) {}
                 scope.launch { runCatching { WebFetch.warmup(v) } }
                 android.widget.Toast.makeText(context, "Site address saved", android.widget.Toast.LENGTH_SHORT).show()
-            })
+            }
+            MonoTextField(value = baseUrl, onValue = { baseUrl = it }, placeholder = "https://annas-archive.gl", modifier = Modifier.weight(1f), onDone = { saveAddress() })
+            Spacer(Modifier.width(8.dp))
+            GhostButton("SAVE", { saveAddress() })
         }
-        Spacer(Modifier.height(8.dp))
+        if (baseUrl.trim().trimEnd('/') != "https://annas-archive.gl") {
+            SmallAction("RESET TO DEFAULT", modifier = Modifier.offset(x = (-10).dp)) {
+                baseUrl = "https://annas-archive.gl"
+                context.setBaseUrl(baseUrl)
+                try { com.monochrome.annas.Native.setBaseUrl(baseUrl) } catch (_: Exception) {}
+                scope.launch { runCatching { WebFetch.warmup(baseUrl) } }
+                android.widget.Toast.makeText(context, "Back to the default site address", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        Spacer(Modifier.height(12.dp))
         Hairline()
         SettingRow("Cached data", "Covers, recent results and temporary files · $cacheInfo") {
             GhostButton("CLEAR", {
@@ -248,23 +263,24 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
                         listOf("covers", "search", "tts").forEach { runCatching { context.cacheDir.resolve(it).deleteRecursively() } }
                     }
                     cacheInfo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { formatBytes(cacheSize()) }
+                    android.widget.Toast.makeText(context, "Cached data cleared", android.widget.Toast.LENGTH_SHORT).show()
                 }
             })
         }
         Hairline()
-        SettingRow("Keep crash reports", "Stored on this phone only, so you can share one if something breaks") {
-            androidx.compose.material3.Switch(checked = crashOptIn, onCheckedChange = {
-                crashOptIn = it
-                context.getSharedPreferences("annas", Context.MODE_PRIVATE).edit().putBoolean("crash_reporting", it).apply()
-            })
+        SwitchRow("Keep crash reports", "Stored on this phone only, so you can share one if something breaks", crashOptIn) {
+            crashOptIn = it
+            context.getSharedPreferences("annas", Context.MODE_PRIVATE).edit().putBoolean("crash_reporting", it).apply()
         }
-        if (crashOptIn) SmallAction("SHARE LAST CRASH REPORT") { com.monochrome.annas.util.CrashLog.share(context) }
+        if (crashOptIn) SmallAction("SHARE LAST CRASH REPORT", modifier = Modifier.offset(x = (-10).dp)) { com.monochrome.annas.util.CrashLog.share(context) }
         Hairline()
 
         SectionHeader("SUPPORT")
-        Text("Quiet Archive is free, ad-free and open source. If it makes your reading a little better, you can buy the developer a coffee.", style = MaterialTheme.typography.bodySmall)
+        Text("Quiet Archive is free, ad-free and open source. If it makes your reading a little better, you can buy the developer a coffee.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(10.dp))
         DonateRow("Pay with PayPal", DONATE_PAYPAL_EMAIL, DONATE_PAYPAL_URL)
+        Spacer(Modifier.height(8.dp))
+        Hairline()
         Spacer(Modifier.height(8.dp))
         DonateRow("Pay with UPI (India)", DONATE_UPI_ID, DONATE_UPI_URL)
         Hairline()
@@ -283,28 +299,18 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
             onDismissRequest = { enginePicker = false },
             title = { Text("Voice", style = MaterialTheme.typography.titleMedium) },
             text = {
-                Column {
-                    Text(
-                        "Phone default",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (ttsEngine == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            ttsEngine = null
-                            context.setTtsEngine(null)
-                            enginePicker = false
-                        }.padding(vertical = 10.dp),
-                    )
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ChoiceItem("Phone default", ttsEngine == null) {
+                        ttsEngine = null
+                        context.setTtsEngine(null)
+                        enginePicker = false
+                    }
                     ttsEngines.forEach { (pkg, label) ->
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (pkg == ttsEngine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                ttsEngine = pkg
-                                context.setTtsEngine(pkg)
-                                enginePicker = false
-                            }.padding(vertical = 10.dp),
-                        )
+                        ChoiceItem(label, pkg == ttsEngine) {
+                            ttsEngine = pkg
+                            context.setTtsEngine(pkg)
+                            enginePicker = false
+                        }
                     }
                     if (ttsEngines.size <= 1) {
                         Spacer(Modifier.height(6.dp))
@@ -312,7 +318,7 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { enginePicker = false }) { Text("CLOSE") } },
+            confirmButton = { SmallAction("CLOSE") { enginePicker = false } },
             containerColor = MaterialTheme.colorScheme.surface,
         )
     }
@@ -324,12 +330,12 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
             scope.launch {
                 loginStatus = try {
                     val cookie = android.webkit.CookieManager.getInstance().getCookie(context.getBaseUrl())
-                    if (cookie.isNullOrBlank()) "Not signed in yet."
+                    if (cookie.isNullOrBlank()) "Not signed in"
                     else {
                         Repo.setCookies(cookie)
-                        "Session saved. Downloads will use your account."
+                        "Signed in · downloads use your account"
                     }
-                } catch (e: Exception) { e.message ?: "Sync failed" }
+                } catch (e: Exception) { "Couldn't check your sign-in. Try again later." }
             }
         })
     }
@@ -340,24 +346,25 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
             title = { Text("OPDS catalog", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column {
-                    Text("Enter the full feed URL, e.g. http://192.168.1.10:8080/opds", style = MaterialTheme.typography.bodySmall)
+                    Text("Enter the full feed URL, e.g. http://192.168.1.10:8080/opds", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
-                    androidx.compose.material3.TextField(
-                        value = opdsUrl,
-                        onValueChange = { opdsUrl = it },
-                        singleLine = true,
-                        placeholder = { Text("http://…/opds") },
-                    )
+                    MonoTextField(value = opdsUrl, onValue = { opdsUrl = it }, placeholder = "http://…/opds", onDone = {
+                        if (opdsUrl.isNotBlank()) {
+                            val url = opdsUrl.trim().let { if (it.startsWith("http")) it else "http://$it" }
+                            opdsOpen = false
+                            onOpenOpds(url)
+                        }
+                    })
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val url = opdsUrl.trim()
+                SmallAction("OPEN", enabled = opdsUrl.isNotBlank()) {
+                    val url = opdsUrl.trim().let { if (it.startsWith("http")) it else "http://$it" }
                     opdsOpen = false
-                    if (url.isNotBlank()) onOpenOpds(url)
-                }) { Text("OPEN") }
+                    onOpenOpds(url)
+                }
             },
-            dismissButton = { TextButton(onClick = { opdsOpen = false }) { Text("CANCEL") } },
+            dismissButton = { SmallAction("CANCEL", color = MaterialTheme.colorScheme.onSurfaceVariant) { opdsOpen = false } },
             containerColor = MaterialTheme.colorScheme.surface,
         )
     }
@@ -372,15 +379,21 @@ private fun SignInDialog(baseUrl: String, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Anna's Archive — sign in", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
+                Text("Anna's Archive — sign in", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.weight(1f))
                 GhostButton("DONE", onClick = onDismiss)
             }
+            var pageLoading by remember { mutableStateOf(true) }
+            var webRef by remember { mutableStateOf<android.webkit.WebView?>(null) }
+            var canGoBack by remember { mutableStateOf(false) }
+            // Back steps through the site's pages before closing the dialog.
+            androidx.activity.compose.BackHandler(enabled = canGoBack) { webRef?.goBack() }
+            if (pageLoading) ProgressLine() else Hairline()
             if (activity == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     MonoLabel("Sign-in needs the app window. Try again from the main screen.")
@@ -397,8 +410,16 @@ private fun SignInDialog(baseUrl: String, onDismiss: () -> Unit) {
                         // Hand the session to the native core as soon as it
                         // changes, so a member session is live even if the
                         // user leaves the dialog with the back gesture.
+                        webRef = wv
                         wv.webViewClient = object : android.webkit.WebViewClient() {
+                            override fun onPageStarted(view: android.webkit.WebView, pageUrl: String?, favicon: android.graphics.Bitmap?) {
+                                pageLoading = true
+                                // History is known as soon as a page starts.
+                                canGoBack = view.canGoBack()
+                            }
                             override fun onPageFinished(view: android.webkit.WebView, pageUrl: String?) {
+                                pageLoading = false
+                                canGoBack = view.canGoBack()
                                 scope.launch {
                                     val cookie = android.webkit.CookieManager.getInstance().getCookie(baseUrl)
                                     if (!cookie.isNullOrBlank()) runCatching { Repo.setCookies(cookie) }
@@ -430,5 +451,7 @@ private fun SettingRow(title: String, detail: String, trailing: @Composable () -
 private fun openUrl(context: Context, url: String) {
     runCatching {
         context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure {
+        android.widget.Toast.makeText(context, "No app on this phone can open that link.", android.widget.Toast.LENGTH_SHORT).show()
     }
 }

@@ -1,6 +1,9 @@
 package com.monochrome.annas.ui
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -35,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.monochrome.annas.data.AudioController
 import com.monochrome.annas.data.Downloads
@@ -93,13 +98,16 @@ fun AppRoot(onboarding: Boolean, onOnboarded: () -> Unit) {
                 }
                 SplashState.shown = true
             }
-            if (showSplash) Splash() else MainApp()
+            androidx.compose.animation.Crossfade(targetState = showSplash, animationSpec = androidx.compose.animation.core.tween(350), label = "splash") { splash ->
+                if (splash) Splash() else MainApp()
+            }
         }
     }
 }
 
 @Composable
 private fun Splash() {
+    SystemBarIcons(lightBackground = false)
     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             LogoMark(size = 96.dp)
@@ -119,6 +127,8 @@ fun MainApp() {
     val stack = remember { androidx.compose.runtime.mutableStateListOf<Screen>(Screen.Library) }
     val screen = stack.last()
     val stateHolder = rememberSaveableStateHolder()
+    // Plain (non-snapshot) flag read once by the next screen transition.
+    val tabSwitchFlag = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val library by vm.library.collectAsState()
     val nowPlaying by AudioController.nowPlaying.collectAsState()
 
@@ -138,10 +148,18 @@ fun MainApp() {
     }
 
     fun navigate(next: Screen) {
-        if (stack.lastOrNull()?.key != next.key) stack.add(next)
+        val existing = stack.indexOfLast { it.key == next.key }
+        when {
+            existing == stack.lastIndex -> Unit
+            // Going to a screen already in the stack (e.g. Reader ⇄ Player)
+            // returns to it instead of piling up duplicates.
+            existing >= 0 -> while (stack.size > existing + 1) pop()
+            else -> stack.add(next)
+        }
     }
 
     fun selectTab(tab: Screen) {
+        tabSwitchFlag.set(true)
         stack.toList().filter { !it.isTab }.forEach { stateHolder.removeState(it.key) }
         stack.clear()
         stack.add(tab)
@@ -165,6 +183,9 @@ fun MainApp() {
     }
 
     BackHandler { back() }
+    // While the site's check is on screen, Back closes it instead of moving
+    // the app underneath.
+    BackHandler(enabled = vm.verificationRequired) { com.monochrome.annas.data.WebFetch.cancelVerification() }
 
     LaunchedEffect(Unit) {
         vm.refreshLibrary()
@@ -174,21 +195,35 @@ fun MainApp() {
 
     val immersive = screen is Screen.Reader || screen is Screen.Audio
     val playingItem = nowPlaying?.let { id -> library.firstOrNull { it.id == id } }
+    // Keeps the mini player's content while it animates out.
+    var lastPlaying by remember { mutableStateOf<LibraryItem?>(null) }
+    if (playingItem != null) lastPlaying = playingItem
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        // Reader and player paint their own background under the system bars.
+        contentWindowInsets = if (immersive) androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
         bottomBar = {
             if (!immersive) {
-                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-                    ActivityStrip(vm)
-                    if (playingItem != null) {
-                        MiniPlayer(playingItem, onOpen = { navigate(Screen.Audio(playingItem, AudioController.source)) })
+                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).navigationBarsPadding()) {
+                    ActivityStrip(vm, showAudiobook = stack.first() != Screen.Listen || stack.size > 1)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = playingItem != null,
+                        enter = androidx.compose.animation.expandVertically() + fadeIn(),
+                        exit = androidx.compose.animation.shrinkVertically() + fadeOut(),
+                    ) {
+                        val item = playingItem ?: lastPlaying
+                        if (item != null) MiniPlayer(item, onOpen = { navigate(Screen.Audio(item, AudioController.source)) })
                     }
                     Hairline()
                     BottomBar(current = stack.first(), onSelect = { target ->
                         if (stack.first() == target) {
                             // Tapping the current tab returns to its top.
-                            while (stack.size > 1) pop()
+                            when {
+                                stack.size > 1 -> while (stack.size > 1) pop()
+                                target == Screen.Library && vm.libraryTab != 0 -> vm.libraryTab = 0
+                                else -> vm.requestScrollToTop()
+                            }
                         } else {
                             selectTab(target)
                         }
@@ -198,7 +233,26 @@ fun MainApp() {
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            AnimatedContent(targetState = screen, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "screen") { s ->
+            AnimatedContent(
+                targetState = screen,
+                transitionSpec = {
+                    // A tab switch (even from deep inside another tab) is a
+                    // crossfade, never a sideways pop.
+                    if (tabSwitchFlag.getAndSet(false) && targetState.isTab) {
+                        return@AnimatedContent fadeIn(androidx.compose.animation.core.tween(180)) togetherWith fadeOut(androidx.compose.animation.core.tween(120))
+                    }
+                    val pushing = !targetState.isTab && (initialState.isTab || stack.size > 1 && stack.last() == targetState)
+                    val popping = !initialState.isTab && stack.none { it.key == initialState.key }
+                    when {
+                        pushing && !popping -> (androidx.compose.animation.slideInHorizontally { it / 4 } + fadeIn()) togetherWith
+                            (androidx.compose.animation.slideOutHorizontally { -it / 8 } + fadeOut())
+                        popping -> (androidx.compose.animation.slideInHorizontally { -it / 8 } + fadeIn()) togetherWith
+                            (androidx.compose.animation.slideOutHorizontally { it / 4 } + fadeOut())
+                        else -> fadeIn(androidx.compose.animation.core.tween(180)) togetherWith fadeOut(androidx.compose.animation.core.tween(120))
+                    }
+                },
+                label = "screen",
+            ) { s ->
                 stateHolder.SaveableStateProvider(s.key) {
                     when (s) {
                         is Screen.Library -> LibraryScreen(
@@ -212,6 +266,7 @@ fun MainApp() {
                             vm = vm,
                             onListen = { listen(it) },
                             onFindBooks = { selectTab(Screen.Search) },
+                            onOpenBook = { url -> navigate(Screen.Book(url, null)) },
                         )
                         is Screen.Search -> SearchScreen(
                             vm = vm,
@@ -235,8 +290,11 @@ fun MainApp() {
                                         android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
                                             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
                                     )
-                                } catch (_: Exception) {}
+                                } catch (_: Exception) {
+                                    android.widget.Toast.makeText(context, "No app on this phone can open that link.", android.widget.Toast.LENGTH_SHORT).show()
+                                }
                             },
+                            onBrowse = { url -> navigate(Screen.Opds(url)) },
                         )
                         is Screen.Reader -> ReaderScreen(
                             item = s.item,
@@ -266,7 +324,7 @@ fun MainApp() {
  * it never covers the list you are looking at.
  */
 @Composable
-private fun ActivityStrip(vm: AppViewModel) {
+private fun ActivityStrip(vm: AppViewModel, showAudiobook: Boolean) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val downloads by Downloads.tasks.collectAsState()
     val activeStates = setOf("queued", "downloading", "waiting", "saving")
@@ -274,9 +332,7 @@ private fun ActivityStrip(vm: AppViewModel) {
     val failed = downloads
         .filter { it.state == "error" && !it.error.isNullOrBlank() }
         .maxByOrNull { it.createdAt }
-    var dismissedError by remember { mutableStateOf<String?>(null) }
-
-    val current = active.firstOrNull()
+    val current = active.firstOrNull { it.state == "downloading" } ?: active.firstOrNull()
     if (current != null) {
         StripRow(
             title = current.title + if (active.size > 1) "  (+${active.size - 1} more)" else "",
@@ -285,7 +341,7 @@ private fun ActivityStrip(vm: AppViewModel) {
             action = "CANCEL",
             onAction = { Downloads.cancel(context, current.id) },
         )
-    } else if (failed != null && dismissedError != failed.id) {
+    } else if (failed != null && vm.dismissedDownloadError != failed.id) {
         Row(
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -300,19 +356,19 @@ private fun ActivityStrip(vm: AppViewModel) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            SmallAction("RETRY") { Downloads.retry(context, failed.id) }
-            IconButton(onClick = { dismissedError = failed.id }) {
+            SmallAction("TRY AGAIN") { Downloads.retry(context, failed.id) }
+            IconButton(onClick = { vm.dismissedDownloadError = failed.id }) {
                 Icon(MonoIcons.Close, contentDescription = "Dismiss", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
             }
         }
     }
 
-    vm.audiobookStatus?.let { title ->
+    if (showAudiobook) vm.audiobookStatus?.let { title ->
         val queued = vm.audiobookQueue.size
         StripRow(
             title = "Making audiobook · $title",
             detail = vm.audiobookProgress + if (queued > 0) "  ·  $queued queued" else "",
-            progress = null,
+            progress = vm.audiobookFraction.takeIf { it > 0f },
             action = "STOP",
             onAction = { vm.cancelAudiobookify() },
         )
@@ -346,19 +402,9 @@ private fun StripRow(title: String, detail: String, progress: Float?, action: St
                     Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            SmallAction(action, onAction)
+            SmallAction(action, onClick = onAction)
         }
     }
-}
-
-@Composable
-fun SmallAction(label: String, onClick: () -> Unit) {
-    Text(
-        label,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.clickable { onClick() }.padding(horizontal = 10.dp, vertical = 10.dp),
-    )
 }
 
 /** Compact now-playing bar shown on every tab while an audiobook is loaded. */
@@ -381,13 +427,16 @@ private fun MiniPlayer(item: LibraryItem, onOpen: () -> Unit) {
             trackColor = MaterialTheme.colorScheme.outlineVariant,
         )
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            CoverImage(item.cover, 30.dp, 40.dp)
+            CoverImage(item.cover, 32.dp, 44.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 MonoLabel(if (playing) "Playing" else "Paused")
             }
-            IconButton(onClick = { AudioController.skip(-15_000) }) { Text("−15", style = MaterialTheme.typography.labelLarge) }
+            IconButton(
+                onClick = { AudioController.skip(-15_000) },
+                modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "Back 15 seconds" },
+            ) { Text("−15", style = MaterialTheme.typography.labelLarge) }
             IconButton(onClick = { AudioController.toggle() }) {
                 Icon(if (playing) MonoIcons.Pause else MonoIcons.Play, contentDescription = if (playing) "Pause" else "Play", tint = MaterialTheme.colorScheme.onSurface)
             }
@@ -412,10 +461,17 @@ fun BottomBar(current: Screen, onSelect: (Screen) -> Unit) {
 @Composable
 fun BottomItem(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier.clickable { onClick() }.padding(vertical = 6.dp)) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick)
+            .padding(vertical = 6.dp),
+    ) {
+        // The label already names the tab; the icon stays silent for TalkBack.
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
         Spacer(Modifier.height(3.dp))
-        MonoLabel(label, color = tint)
+        // Tab names never truncate: they may shrink a little at huge font sizes.
+        FitText(label, style = MaterialTheme.typography.labelMedium, color = tint)
     }
 }
 

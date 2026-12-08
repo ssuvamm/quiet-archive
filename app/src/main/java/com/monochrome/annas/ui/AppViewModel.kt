@@ -65,9 +65,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val pins = context.getPinnedSearches()
         pinnedSearches = pins
         val all = context.getSearchHistory()
-        searchHistory = all.sortedByDescending { it in pins }
+        searchHistory = all.sortedByDescending { q -> pins.any { it.equals(q, true) } }
     }
 
+    /** True once a search ran, so an empty result says "no results" instead of showing history. */
+    var hasSearched by mutableStateOf(false)
+        private set
     var searchLoading by mutableStateOf(false)
     var searchError by mutableStateOf<String?>(null)
     var searchResults by mutableStateOf<List<SearchResult>>(emptyList())
@@ -127,11 +130,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val lower = e.lowercase()
         return when {
             lower.contains("ddg_challenge") || lower.contains("browser check") ->
-                "The site wants to check your browser first. Give it a moment, then tap RETRY."
+                "The site wants to check your browser first. Give it a moment, then try again."
             lower.contains("http 5") ->
-                "The site is having trouble right now. Tap RETRY in a moment."
+                "The site is having trouble right now. Try again in a moment."
             lower.contains("timeout") || lower.contains("timed out") ->
-                "The site took too long to answer. Check your connection and tap RETRY."
+                "The site took too long to answer. Check your connection and try again."
             lower.contains("403") ->
                 "The site blocked this request. Sign in from Settings, then try again."
             else -> e
@@ -158,8 +161,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (_: Exception) {}
     }
 
+    /** The query the current results belong to. */
+    var lastQuery by mutableStateOf("")
+
     fun search(reset: Boolean = true) {
         if (searchQuery.isBlank()) return
+        hasSearched = true
+        lastQuery = searchQuery.trim()
         if (reset) {
             context.addSearchHistory(searchQuery.trim())
             refreshHistory()
@@ -244,7 +252,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: Exception) {
                 android.util.Log.w(TAG, "search: failed", e)
-                searchError = e.message ?: "Search failed"
+                searchError = friendlyError(e.message ?: "Search failed")
             } finally {
                 searchLoading = false
             }
@@ -253,6 +261,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Back to the recent-searches view. */
     fun clearResults() {
+        hasSearched = false
         searchResults = emptyList()
         searchError = null
         searchHasMore = false
@@ -403,9 +412,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // slow links don't reveal an extension, so prefer it over the label.
         val metaFormat = book.metadata.firstOrNull { it.label.equals("Format", true) }
             ?.value?.trim(' ', '.')?.lowercase().orEmpty()
+        // Only trust a label suffix that is a real book format — a mirror
+        // label like "libgen.li" ends in a domain, not a file type.
         val linkExt = link?.label?.substringAfterLast('.', "")?.lowercase()
-            ?.takeIf { it.length in 2..5 && it.all { c -> c.isLetterOrDigit() } }
-        val format = linkExt ?: metaFormat
+            ?.takeIf { it in BOOK_FORMATS }
+        val format = metaFormat.takeIf { it.isNotBlank() } ?: linkExt.orEmpty()
         val req = com.monochrome.annas.data.DownloadRequest(
             id = book.id,
             title = book.title,
@@ -448,7 +459,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * adds to the queue instead of silently doing nothing.
      */
     fun audiobookify(items: List<LibraryItem>) {
-        val fresh = items.filter { !Reader.isAudio(it) && !isAudiobookPending(it.id) }
+        val fresh = items.filter { Reader.canNarrate(it) && !isAudiobookPending(it.id) }
         if (fresh.isEmpty()) return
         audiobookQueue = audiobookQueue + fresh
         if (audiobookJob?.isActive == true) {
@@ -484,11 +495,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     audiobookCurrent = item.id
                     audiobookStatus = item.title
                     audiobookProgress = "Preparing…"
+                    audiobookFraction = 0f
                     val waiting = if (audiobookQueue.isEmpty()) "" else " · ${audiobookQueue.size} queued"
                     AudiobookExportController.update(true, item.title, "Preparing…$waiting")
                     try {
                         val doc = Reader.open(context, item)
                         AudioExport.export(context, doc, item.title, item.id) { chapter, total ->
+                            audiobookFraction = if (total > 0) (chapter - 1).toFloat() / total else 0f
                             audiobookProgress = "Chapter $chapter of $total"
                             val queued = if (audiobookQueue.isEmpty()) "" else " · ${audiobookQueue.size} queued"
                             AudiobookExportController.update(true, item.title, audiobookProgress + queued)
@@ -542,6 +555,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Which library sub-tab is showing; kept here so BACK doesn't reset it. */
     var libraryTab by mutableStateOf(0)
+
+    /** 0..1 progress of the audiobook being made, for determinate bars. */
+    var audiobookFraction by mutableStateOf(0f)
+        private set
+
+    /** Last download error the user dismissed (survives navigation). */
+    var dismissedDownloadError by mutableStateOf<String?>(null)
+
+    /** Bumped when the user re-taps the current tab; lists scroll to the top. */
+    var scrollToTop by mutableStateOf(0)
+        private set
+    fun requestScrollToTop() { scrollToTop++ }
 
     // Bookmarks that are not downloaded. Seeded from on-device metadata so
     // the SAVED tab shows real rows on the first frame after launch.
@@ -648,3 +673,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun isBookmarked(id: String): Boolean = id in savedIds
 }
+
+private val BOOK_FORMATS = setOf(
+    "epub", "pdf", "mobi", "azw", "azw3", "fb2", "djvu", "cbz", "cbr", "txt", "rtf", "doc", "docx", "lit", "mp3", "m4a", "m4b", "zip", "rar",
+)

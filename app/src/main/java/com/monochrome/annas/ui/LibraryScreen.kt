@@ -1,5 +1,7 @@
 package com.monochrome.annas.ui
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,6 +46,7 @@ import com.monochrome.annas.data.SavedBook
 import com.monochrome.annas.data.getReadingPosition
 
 private val SORTS = listOf("Recently added", "Oldest first", "Title", "Author", "Largest")
+private val SORT_SHORT = listOf("NEWEST", "OLDEST", "TITLE", "AUTHOR", "LARGEST")
 
 @Composable
 fun LibraryScreen(
@@ -54,7 +58,11 @@ fun LibraryScreen(
 ) {
     val context = LocalContext.current
     val tab = vm.libraryTab // 0 downloaded, 1 saved
-    var query by rememberSaveable { mutableStateOf("") }
+    // Each tab has its own filter text.
+    var downloadedQuery by rememberSaveable { mutableStateOf("") }
+    var savedQuery by rememberSaveable { mutableStateOf("") }
+    val query = if (tab == 0) downloadedQuery else savedQuery
+    fun setQuery(v: String) { if (tab == 0) downloadedQuery = v else savedQuery = v }
     var filter by rememberSaveable { mutableStateOf(0) } // 0 all 1 unread 2 read
     var sort by rememberSaveable { mutableStateOf(0) }
     var sortOpen by remember { mutableStateOf(false) }
@@ -85,30 +93,52 @@ fun LibraryScreen(
         }
         Hairline()
         Spacer(Modifier.height(10.dp))
-        SearchField(value = query, onValue = { query = it }, onSearch = {}, placeholder = "Filter by title or author…")
-        Spacer(Modifier.height(8.dp))
+        // Each tab keeps its own scroll position.
+        val downloadedState = androidx.compose.foundation.lazy.rememberLazyListState()
+        val savedState = androidx.compose.foundation.lazy.rememberLazyListState()
+        val listState = if (tab == 0) downloadedState else savedState
+        LaunchedEffect(vm.scrollToTop) { if (vm.scrollToTop > 0) listState.animateScrollToItem(0) }
+        val hasRows = if (tab == 0) items.isNotEmpty() else vm.savedBooks.isNotEmpty()
+        if (hasRows) {
+            SearchField(value = query, onValue = { setQuery(it) }, onSearch = {}, placeholder = "Filter by title or author…")
+            Spacer(Modifier.height(8.dp))
+        }
 
-        if (tab == 0) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (tab == 0 && hasRows) {
+            // Wraps onto two lines at large font sizes instead of squeezing.
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 FilterChip("ALL", filter == 0) { filter = 0 }
                 FilterChip("UNREAD", filter == 1) { filter = 1 }
                 FilterChip("READ", filter == 2) { filter = 2 }
-                Spacer(Modifier.weight(1f))
+                // Takes the rest of the line and keeps sort at its right end,
+                // whether it shares the chips' line or wraps onto its own.
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 Box {
-                    Text(
-                        SORTS[sort].uppercase() + " ▾",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable { sortOpen = true }.padding(vertical = 6.dp),
-                    )
+                    Row(
+                        Modifier.heightIn(min = 48.dp)
+                            .semantics(mergeDescendants = true) {}
+                            .clickable(onClickLabel = "Change sort order", role = androidx.compose.ui.semantics.Role.Button) { sortOpen = true }
+                            .padding(start = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(MonoIcons.Sort, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(SORT_SHORT[sort], style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, modifier = Modifier.semantics { contentDescription = "Sort: ${SORTS[sort]}" })
+                    }
                     DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
                         SORTS.forEachIndexed { i, s ->
                             DropdownMenuItem(
-                                text = { Text(s, style = MaterialTheme.typography.bodyMedium, color = if (i == sort) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) },
+                                text = { Text(s, style = MaterialTheme.typography.bodyMedium) },
+                                trailingIcon = if (i == sort) ({ Icon(MonoIcons.Check, contentDescription = "Selected", modifier = Modifier.size(16.dp)) }) else null,
                                 onClick = { sort = i; sortOpen = false },
                             )
                         }
                     }
+                }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -125,20 +155,22 @@ fun LibraryScreen(
                     }
                 }
             when {
-                vm.libraryLoading && items.isEmpty() -> LoadingRows("Opening your library…")
-                items.isEmpty() -> EmptyState(
-                    "Nothing downloaded yet",
-                    "Search for a book and tap DOWNLOAD. Books you download appear here and can be read or turned into audiobooks.",
-                    action = { GhostButton("FIND A BOOK", onFindBooks) },
+                filtered.isEmpty() -> EmptyState(
+                    "No matches",
+                    "Nothing in your library matches this filter.",
+                    action = { GhostButton("CLEAR FILTERS", { setQuery(""); filter = 0 }) },
                 )
-                filtered.isEmpty() -> EmptyState("No matches", "Nothing in your library matches this filter.")
-                else -> LazyColumn(Modifier.fillMaxSize()) {
+                else -> LazyColumn(Modifier.fillMaxSize(), state = listState) {
                     items(filtered, key = { it.id }) { item ->
                         LibraryRow(
                             item = item,
                             progress = progressLabel(context, item),
                             hasAudio = item.id in vm.audioLinks,
                             makingAudio = vm.isAudiobookPending(item.id),
+                            audioQueued = vm.isAudiobookPending(item.id) && vm.audiobookCurrent != item.id,
+                            onCancelAudio = {
+                                if (vm.audiobookCurrent == item.id) vm.cancelAudiobookify() else vm.removeFromAudiobookQueue(item.id)
+                            },
                             onOpen = { onOpen(item) },
                             onListen = { onListen(item) },
                             onAudiobookify = { vm.audiobookify(listOf(item)) },
@@ -151,17 +183,28 @@ fun LibraryScreen(
                     item { Spacer(Modifier.height(24.dp)) }
                 }
             }
+        } else if (tab == 0) {
+            if (vm.libraryLoading) LoadingRows("Opening your library…")
+            else EmptyState(
+                "Nothing downloaded yet",
+                "Search for a book and tap DOWNLOAD. Books you download appear here and can be read or turned into audiobooks.",
+                action = { PrimaryButton("FIND A BOOK", onFindBooks, icon = MonoIcons.Search) },
+            )
         } else {
             val saved = vm.savedBooks.filter { matches(it.title, it.authors) }
             when {
                 vm.savedLoading && vm.savedBooks.isEmpty() -> LoadingRows("Loading saved books…")
                 vm.savedBooks.isEmpty() -> EmptyState(
                     "Nothing saved for later",
-                    "On a book page, tap SAVE to keep it here until you are ready to download it.",
-                    action = { GhostButton("FIND A BOOK", onFindBooks) },
+                    "On a book page, tap SAVE FOR LATER to keep it here until you are ready to download it.",
+                    action = { PrimaryButton("FIND A BOOK", onFindBooks, icon = MonoIcons.Search) },
                 )
-                saved.isEmpty() -> EmptyState("No matches", "No saved book matches this filter.")
-                else -> LazyColumn(Modifier.fillMaxSize()) {
+                saved.isEmpty() -> EmptyState(
+                    "No matches",
+                    "No saved book matches this filter.",
+                    action = { GhostButton("CLEAR FILTER", { setQuery("") }) },
+                )
+                else -> LazyColumn(Modifier.fillMaxSize(), state = listState) {
                     items(saved, key = { it.id }) { s ->
                         SavedBookRow(s, onOpen = { onOpenBook(s.url) }, onRemove = { vm.saveBookmark(s.id) })
                         Hairline()
@@ -181,10 +224,11 @@ fun LibraryScreen(
                 Text(
                     "The file is removed from your phone" + if (hasAudio) ", together with its audiobook." else ".",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
-            confirmButton = { TextButton(onClick = { vm.deleteItem(item) { toDelete = null } }) { Text("DELETE", style = MaterialTheme.typography.labelLarge) } },
-            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("CANCEL", style = MaterialTheme.typography.labelLarge) } },
+            confirmButton = { SmallAction("DELETE", onClick = { vm.deleteItem(item) { toDelete = null } }) },
+            dismissButton = { SmallAction("CANCEL", color = MaterialTheme.colorScheme.onSurfaceVariant, onClick = { toDelete = null }) },
             containerColor = MaterialTheme.colorScheme.surface,
         )
     }
@@ -194,51 +238,9 @@ private fun progressLabel(context: android.content.Context, item: LibraryItem): 
     if (item.read) return "Finished"
     if (Reader.isAudio(item)) return null
     val pos = context.getReadingPosition(item.id)
-    return if (pos.chapter > 0 || pos.fraction > 0.01f) "Reading · chapter ${pos.chapter + 1}" else null
-}
-
-@Composable
-fun LoadingRows(message: String) {
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-        ProgressLine()
-        Spacer(Modifier.height(10.dp))
-        MonoLabel(message)
-        repeat(3) {
-            Spacer(Modifier.height(18.dp))
-            Row(Modifier.fillMaxWidth()) {
-                Box(Modifier.size(48.dp, 72.dp).background(MaterialTheme.colorScheme.surfaceVariant))
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Hairline()
-                    Spacer(Modifier.height(12.dp))
-                    Hairline()
-                    Spacer(Modifier.height(12.dp))
-                    Hairline()
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun TabLabel(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Column(modifier.clickable { onClick() }.padding(top = 6.dp)) {
-        Text(text, style = MaterialTheme.typography.labelLarge, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(8.dp))
-        if (selected) Box(Modifier.fillMaxWidth().height(2.dp).background(MaterialTheme.colorScheme.primary)) else Spacer(Modifier.height(2.dp))
-    }
-}
-
-@Composable
-fun FilterChip(text: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .border(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-    ) {
-        Text(text, style = MaterialTheme.typography.labelMedium, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+    if (pos.chapter <= 0 && pos.fraction <= 0.01f) return null
+    // PDFs store the page index where EPUBs store the chapter.
+    return if (Reader.isPdf(item)) "Reading · page ${pos.chapter + 1}" else "Reading · chapter ${pos.chapter + 1}"
 }
 
 @Composable
@@ -247,6 +249,8 @@ private fun LibraryRow(
     progress: String?,
     hasAudio: Boolean,
     makingAudio: Boolean,
+    audioQueued: Boolean,
+    onCancelAudio: () -> Unit,
     onOpen: () -> Unit,
     onListen: () -> Unit,
     onAudiobookify: () -> Unit,
@@ -269,11 +273,9 @@ private fun LibraryRow(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Tag(item.format.ifBlank { Reader.extensionOf(item) }.uppercase())
                 MonoLabel(formatBytes(item.size))
-                if (hasAudio) {
-                    Icon(MonoIcons.Headphones, contentDescription = "Has audiobook", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                }
             }
             val status = when {
+                makingAudio && audioQueued -> "Audiobook queued"
                 makingAudio -> "Making audiobook…"
                 else -> progress
             }
@@ -282,12 +284,18 @@ private fun LibraryRow(
                 MonoLabel(status, color = MaterialTheme.colorScheme.primary)
             }
         }
+        if (hasAudio) {
+            IconButton(onClick = onListen) {
+                Icon(MonoIcons.Headphones, contentDescription = "Listen to audiobook", tint = MaterialTheme.colorScheme.primary)
+            }
+        }
         Box {
-            IconButton(onClick = { menuOpen = true }) { Icon(MonoIcons.More, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            IconButton(onClick = { menuOpen = true }) { Icon(MonoIcons.More, contentDescription = "More options for ${item.title}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 MenuEntry(if (isAudio) "Play" else if (readable) "Read" else "Open with…") { menuOpen = false; onOpen() }
                 if (hasAudio) MenuEntry("Listen to audiobook") { menuOpen = false; onListen() }
-                if (!isAudio && readable && !hasAudio && !makingAudio) MenuEntry("Make audiobook") { menuOpen = false; onAudiobookify() }
+                if (Reader.canNarrate(item) && !hasAudio && !makingAudio) MenuEntry("Make audiobook") { menuOpen = false; onAudiobookify() }
+                if (makingAudio) MenuEntry(if (audioQueued) "Remove from audiobook queue" else "Stop making audiobook") { menuOpen = false; onCancelAudio() }
                 if (onDetails != null) MenuEntry("Book details") { menuOpen = false; onDetails() }
                 MenuEntry(if (item.read) "Mark as unread" else "Mark as finished") { menuOpen = false; onToggleRead() }
                 MenuEntry("Delete") { menuOpen = false; onDelete() }
@@ -315,10 +323,12 @@ private fun SavedBookRow(s: SavedBook, onOpen: () -> Unit, onRemove: () -> Unit)
                 MonoLabel(s.meta)
             }
             Spacer(Modifier.height(4.dp))
-            MonoLabel("Tap to open and download", color = MaterialTheme.colorScheme.primary)
+        }
+        IconButton(onClick = onRemove) {
+            Icon(MonoIcons.Bookmark, contentDescription = "Remove ${s.title} from saved", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
         }
         Box {
-            IconButton(onClick = { menuOpen = true }) { Icon(MonoIcons.More, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            IconButton(onClick = { menuOpen = true }) { Icon(MonoIcons.More, contentDescription = "More options for ${s.title}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 MenuEntry("Open book page") { menuOpen = false; onOpen() }
                 MenuEntry("Remove from saved") { menuOpen = false; onRemove() }

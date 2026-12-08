@@ -1,5 +1,9 @@
 package com.monochrome.annas.ui
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.layout.heightIn
 import android.util.Xml
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -31,60 +35,86 @@ import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
 
-data class OpdsEntry(val title: String, val author: String, val link: String)
+/** One catalog entry: a book to download ([link]) or a section to browse ([nav]). */
+data class OpdsEntry(val title: String, val author: String, val link: String, val nav: String = "")
 
 /** Minimal OPDS/Atom feed browser for Calibre and similar catalogs. */
 @Composable
-fun OpdsScreen(feedUrl: String, onBack: () -> Unit, onOpen: (String) -> Unit) {
+fun OpdsScreen(feedUrl: String, onBack: () -> Unit, onOpen: (String) -> Unit, onBrowse: (String) -> Unit = {}) {
     var entries by remember { mutableStateOf<List<OpdsEntry>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(feedUrl) {
+    var attempt by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0) }
+    LaunchedEffect(feedUrl, attempt) {
+        error = null
+        loading = true
         try {
             val xml = withContext(Dispatchers.IO) { WebFetch.fetch(feedUrl, 30_000L) }
-            entries = parseOpds(xml)
-            if (entries.isEmpty()) error = "No books found in this OPDS feed."
+            entries = parseOpds(xml, feedUrl)
+
         } catch (e: Exception) {
-            error = e.message ?: "Could not open this catalog."
+            android.util.Log.w("Opds", "load failed", e)
+            error = "Couldn't open this catalog. Check the address and that the server is reachable from this phone."
         } finally {
             loading = false
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxSize()) {
+        // Same top-bar inset as the book page and the player.
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(MonoIcons.Back, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface) }
             Column(Modifier.weight(1f)) {
                 MonoLabel("OPDS CATALOG")
                 Text(feedUrl, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         when {
-            error != null -> ErrorBanner(error!!, onRetry = null)
-            loading -> ProgressLine()
+            error != null -> ErrorBanner(error!!, onRetry = { attempt++ })
+            loading -> LoadingRows("Opening catalog…")
+            entries.isEmpty() -> EmptyState("Nothing here", "This catalog page has no books or sections.")
             else -> LazyColumn(Modifier.fillMaxSize()) {
                 items(entries) { entry ->
+                    val action: (() -> Unit)? = when {
+                        entry.link.isNotBlank() -> ({ onOpen(entry.link) })
+                        entry.nav.isNotBlank() -> ({ onBrowse(entry.nav) })
+                        else -> null
+                    }
                     Row(
-                        Modifier.fillMaxWidth().clickable { onOpen(entry.link) }.padding(vertical = 12.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .then(if (action != null) Modifier.clickable { action() } else Modifier)
+                            .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(entry.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (entry.author.isNotBlank()) MonoLabel(entry.author)
+                            if (entry.author.isNotBlank()) MonoLabel(entry.author, maxLines = 2)
                         }
-                        if (entry.link.isNotBlank()) MonoLabel("OPEN")
+                        when {
+                            // The file opens in another app (browser or reader), so say so.
+                            entry.link.isNotBlank() -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                MonoLabel("OPEN")
+                                Spacer(Modifier.width(6.dp))
+                                Icon(MonoIcons.Open, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                            }
+                            entry.nav.isNotBlank() -> Icon(MonoIcons.ChevronDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp).rotate(-90f))
+                        }
                     }
                     Hairline()
                 }
             }
         }
+        }
     }
 }
 
-private fun parseOpds(xml: String): List<OpdsEntry> {
+/** Catalog links are often relative ("/opds/books/1"); make them absolute. */
+private fun resolve(base: String, href: String): String =
+    if (href.isBlank()) "" else runCatching { java.net.URL(java.net.URL(base), href).toString() }.getOrDefault(href)
+
+private fun parseOpds(xml: String, base: String): List<OpdsEntry> {
     val parser = Xml.newPullParser()
     parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
     parser.setInput(StringReader(xml))
@@ -95,19 +125,23 @@ private fun parseOpds(xml: String): List<OpdsEntry> {
     var title = ""
     var author = ""
     var link = ""
+    var nav = ""
     var event = parser.eventType
     while (event != XmlPullParser.END_DOCUMENT) {
         when (event) {
             XmlPullParser.START_TAG -> when (parser.name.substringAfter(':').lowercase()) {
-                "entry" -> { inEntry = true; title = ""; author = ""; link = "" }
+                "entry" -> { inEntry = true; title = ""; author = ""; link = ""; nav = "" }
                 "title" -> if (inEntry) inTitle = true
                 "author" -> if (inEntry) inAuthor = true
                 "name" -> if (inEntry && inAuthor) inAuthor = true
-                "link" -> if (inEntry && link.isBlank()) {
+                "link" -> if (inEntry) {
                     val rel = parser.getAttributeValue(null, "rel").orEmpty()
-                    val href = parser.getAttributeValue(null, "href").orEmpty()
-                    if (rel.contains("acquisition") || href.contains("/download") || href.endsWith(".epub") || href.endsWith(".pdf")) {
+                    val type = parser.getAttributeValue(null, "type").orEmpty()
+                    val href = resolve(base, parser.getAttributeValue(null, "href").orEmpty())
+                    if (link.isBlank() && (rel.contains("acquisition") || href.contains("/download") || href.endsWith(".epub") || href.endsWith(".pdf"))) {
                         link = href
+                    } else if (nav.isBlank() && (rel.contains("subsection") || type.contains("kind=navigation") || type.contains("kind=acquisition") || (rel.isBlank() || rel == "alternate") && type.contains("atom+xml"))) {
+                        nav = href
                     }
                 }
             }
@@ -123,7 +157,7 @@ private fun parseOpds(xml: String): List<OpdsEntry> {
                 "author" -> inAuthor = false
                 "entry" -> {
                     inEntry = false
-                    if (title.isNotBlank()) out.add(OpdsEntry(title.trim(), author.trim(), link))
+                    if (title.isNotBlank()) out.add(OpdsEntry(title.trim(), author.trim(), link, nav))
                 }
             }
         }

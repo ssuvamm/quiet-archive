@@ -4,6 +4,44 @@ All notable changes to Quiet Archive are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [1.7.0] - 2026-12-09
+
+### Added
+- The site's "are you human" check now opens inside a native frame that
+  explains what it is, with a CANCEL button; Back also closes it.
+- Reading tips card the first time you open the reader, and a "Make
+  audiobook" queue row now opens its book page.
+- Recent searches can be pinned with a push-pin; pinned searches survive
+  CLEAR ALL and are never pushed out of the list.
+
+### Changed
+- Reader controls (book and PDF) now float over the page and slide in and
+  out, so showing them never reflows the text; a quiet position line shows
+  while they're hidden. Chapter bookmark moved into the ⋮ menu.
+- One button style in every dialog; button and chip rows wrap at large
+  font sizes instead of squeezing.
+- Bottom tabs, sliders, filter chips and list rows are fully described to
+  TalkBack and have 48dp touch targets.
+- Switching tabs always crossfades; onboarding steps animate and have a
+  visible Back; loading skeletons pulse; covers show a book glyph while
+  loading.
+- Player: spinner while opening, skip buttons wait until ready, Try again
+  on errors, shorter BOOKMARK / MARKS buttons.
+- Library sort uses short labels; "No matches" offers Clear filters; each
+  Library tab keeps its own scroll position.
+- Settings confirm Reset and Clear cache; the site address field no longer
+  looks like a search box.
+
+### Fixed
+- Search results showed raw `&quot;` in some titles.
+- The keyboard stayed open over search results.
+- The reader could reopen at the top of a chapter instead of your place,
+  and the last scroll before leaving could be lost.
+- PDFs showed "chapter N" instead of "page N" in the Library, and opened
+  on the main thread.
+- The sleep-timer list never showed which timed option was running.
+- A mirror name like "libgen.li" could be mistaken for the file format.
+
 ## [1.6.0] - 2026-12-09
 
 ### Changed
