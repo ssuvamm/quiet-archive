@@ -45,47 +45,78 @@ object AudioController {
     val speed = _speed.asStateFlow()
     private val _sleepUntil = MutableStateFlow(0L)
     val sleepUntil = _sleepUntil.asStateFlow()
+    /** Book id of the loaded audiobook (playing or paused), or null when nothing is loaded. */
+    private val _nowPlaying = MutableStateFlow<String?>(null)
+    val nowPlaying = _nowPlaying.asStateFlow()
+    /** Set when the file could not be opened, so the player can say so. */
+    private val _error = MutableStateFlow<String?>(null)
+    val error = _error.asStateFlow()
 
+    /**
+     * Load an audiobook. Re-opening the one already loaded keeps its state
+     * (a paused book stays paused) instead of restarting or auto-resuming.
+     */
     fun start(context: Context, sourceUri: String, id: String, bookTitle: String, resumeMs: Int) {
         appContext = context.applicationContext
         _speed.value = context.getAudioSpeed()
-        if (this.source != sourceUri || player == null) {
-            releasePlayer()
-            this.source = sourceUri
+        if (this.source == sourceUri && player != null) {
             this.bookId = id
             this.title = bookTitle
-            player = MediaPlayer().apply {
-                try {
-                    if (sourceUri.startsWith("content://") || sourceUri.startsWith("file://")) {
-                        setDataSource(appContext!!, Uri.parse(sourceUri))
-                    } else {
-                        setDataSource(sourceUri)
-                    }
-                } catch (e: Exception) {
-                    return@apply
-                }
-                setOnPreparedListener { mp ->
-                    _duration.value = mp.duration.coerceAtLeast(0)
-                    val target = resumeMs.coerceIn(0, _duration.value)
-                    runCatching { mp.seekTo(target) }
-                    _position.value = target
-                    runCatching { mp.playbackParams = mp.playbackParams.setSpeed(_speed.value) }
-                    runCatching { mp.start() }
-                    _playing.value = true
-                    publishState()
-                }
-                setOnCompletionListener {
-                    _playing.value = false
-                    _position.value = _duration.value
-                    appContext?.setAudioPosition(bookId, _duration.value.toLong())
-                    publishState()
-                }
-                prepareAsync()
+            _nowPlaying.value = id
+            initSession(context)
+            return
+        }
+        // Remember where the previous book was before switching.
+        if (player != null && bookId.isNotBlank()) {
+            runCatching { player?.currentPosition }.getOrNull()?.let { appContext?.setAudioPosition(bookId, it.toLong()) }
+        }
+        releasePlayer()
+        _error.value = null
+        this.source = sourceUri
+        this.bookId = id
+        this.title = bookTitle
+        val mp = MediaPlayer()
+        try {
+            if (sourceUri.startsWith("content://") || sourceUri.startsWith("file://")) {
+                mp.setDataSource(appContext!!, Uri.parse(sourceUri))
+            } else {
+                mp.setDataSource(sourceUri)
             }
-        } else {
-            this.bookId = id
-            this.title = bookTitle
-            if (!_playing.value) play()
+        } catch (e: Exception) {
+            runCatching { mp.release() }
+            this.source = ""
+            _error.value = "This audio file can't be opened. It may have been moved or deleted."
+            return
+        }
+        mp.setOnPreparedListener { prepared ->
+            _duration.value = prepared.duration.coerceAtLeast(0)
+            val target = resumeMs.coerceIn(0, _duration.value)
+            // A finished book starts over instead of sitting at the end.
+            val start = if (_duration.value > 0 && target >= _duration.value - 2000) 0 else target
+            runCatching { prepared.seekTo(start) }
+            _position.value = start
+            runCatching { prepared.playbackParams = prepared.playbackParams.setSpeed(_speed.value) }
+            runCatching { prepared.start() }
+            _playing.value = true
+            publishState()
+        }
+        mp.setOnCompletionListener {
+            _playing.value = false
+            _position.value = _duration.value
+            appContext?.setAudioPosition(bookId, _duration.value.toLong())
+            if (_sleepUntil.value == Long.MAX_VALUE) _sleepUntil.value = 0
+            publishState()
+        }
+        mp.setOnErrorListener { _, _, _ ->
+            _playing.value = false
+            _error.value = "Playback failed. The file may be damaged."
+            publishState()
+            true
+        }
+        player = mp
+        _nowPlaying.value = id
+        runCatching { mp.prepareAsync() }.onFailure {
+            _error.value = "This audio file can't be played."
         }
         initSession(context)
         startSaveLoop()
@@ -112,6 +143,7 @@ object AudioController {
 
     fun play() {
         val p = player ?: return
+        if (_duration.value > 0 && _position.value >= _duration.value - 500) seek(0)
         runCatching { p.start() }
         _playing.value = true
         publishState()
@@ -119,6 +151,7 @@ object AudioController {
 
     fun pause() {
         val p = player ?: return
+        poll()
         runCatching { p.pause() }
         _playing.value = false
         appContext?.setAudioPosition(bookId, _position.value.toLong())
@@ -150,15 +183,22 @@ object AudioController {
         _sleepUntil.value = time
         sleepJob?.cancel()
         if (time == 0L) return
+        runCatching { player?.setVolume(1f, 1f) }
         sleepJob = scope.launch {
             while (time != Long.MAX_VALUE) {
                 val left = time - System.currentTimeMillis()
                 if (left <= 0) {
                     pause()
+                    runCatching { player?.setVolume(1f, 1f) }
                     _sleepUntil.value = 0
                     break
                 }
-                delay(1000)
+                // Fade out over the last 15 seconds rather than cutting off.
+                if (left < 15_000) {
+                    val v = (left / 15_000f).coerceIn(0.05f, 1f)
+                    runCatching { player?.setVolume(v, v) }
+                }
+                delay(500)
             }
         }
     }
@@ -203,11 +243,13 @@ object AudioController {
         _sleepUntil.value = 0
         sleepJob?.cancel()
         releasePlayer()
+        source = ""
     }
 
     private fun releasePlayer() {
         runCatching { player?.release() }
         player = null
+        _nowPlaying.value = null
         _playing.value = false
         _position.value = 0
         _duration.value = 0

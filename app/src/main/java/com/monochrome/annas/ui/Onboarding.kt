@@ -113,11 +113,11 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                 Spacer(Modifier.height(24.dp))
                 Text("Where should books live?", style = MaterialTheme.typography.headlineLarge, color = onBg, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
-                Text("Pick a folder, or use app storage.", style = MaterialTheme.typography.bodySmall, color = muted, textAlign = TextAlign.Center)
+                Text("Downloads go to your phone's Download folder unless you pick another one.", style = MaterialTheme.typography.bodySmall, color = muted, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(32.dp))
-                GhostButton("CHOOSE STORAGE FOLDER", { launcher.launch(null) }, modifier = Modifier.fillMaxWidth())
+                GhostButton("PICK A FOLDER", { launcher.launch(null) }, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(12.dp))
-                GhostButton("USE APP STORAGE", {
+                GhostButton("USE THE DOWNLOAD FOLDER", {
                     context.setFolderUri(null)
                     context.setOnboarded(true)
                     onFinish()

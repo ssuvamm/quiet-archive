@@ -85,7 +85,6 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
     var folder by remember { mutableStateOf(context.getFolderUri()) }
     var showSignIn by remember { mutableStateOf(false) }
     var loginStatus by remember { mutableStateOf("") }
-    var stats by remember { mutableStateOf("") }
     var ttsEngine by remember { mutableStateOf(context.getTtsEngine()) }
     var enginePicker by remember { mutableStateOf(false) }
     var wifiOnly by remember { mutableStateOf(context.getWifiOnly()) }
@@ -93,14 +92,15 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
     var backupStatus by remember { mutableStateOf("") }
     var opdsOpen by remember { mutableStateOf(false) }
     var opdsUrl by remember { mutableStateOf("") }
+    var cacheInfo by remember { mutableStateOf("") }
     var crashOptIn by remember { mutableStateOf(context.getSharedPreferences("annas", Context.MODE_PRIVATE).getBoolean("crash_reporting", false)) }
     val backupExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             scope.launch {
                 backupStatus = try {
                     val count = Backup.export(context, uri)
-                    "Exported $count books"
-                } catch (e: Exception) { "Export failed: ${e.message}" }
+                    "Backup saved · $count books"
+                } catch (e: Exception) { "Backup failed: ${e.message}" }
             }
         }
     }
@@ -112,7 +112,7 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
                     vm.refreshLibrary()
                     vm.refreshAudioLinks()
                     "Restored $count books"
-                } catch (e: Exception) { "Import failed: ${e.message}" }
+                } catch (e: Exception) { "Restore failed: ${e.message}" }
             }
         }
     }
@@ -128,8 +128,7 @@ fun SettingsScreen(vm: AppViewModel, onOpenOpds: (String) -> Unit = {}) {
             info.serviceInfo.packageName to label
         }.distinctBy { it.first }
     }
-
-val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             try {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -140,225 +139,182 @@ val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.Ope
             folder = uri.toString()
         }
     }
+    fun cacheSize(): Long = listOf("covers", "search", "downloads", "tts", "reader")
+        .sumOf { name -> context.cacheDir.resolve(name).walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        cacheInfo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { formatBytes(cacheSize()) }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(18.dp))
-        MonoLabel("SETTINGS")
         Text("Settings", style = MaterialTheme.typography.displayMedium)
-        Spacer(Modifier.height(16.dp))
 
         SectionHeader("APPEARANCE")
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Theme", style = MaterialTheme.typography.titleSmall)
-                MonoLabel(if (theme == "system") "Follow system" else theme)
-            }
+        SettingRow("Theme", "Light, dark, or match the phone") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("system", "light", "dark").forEach { t ->
-                    GhostButton(t, onClick = { theme = t; context.setThemeMode(t); com.monochrome.annas.data.ThemeController.set(t) })
+                listOf("system" to "AUTO", "light" to "LIGHT", "dark" to "DARK").forEach { (key, label) ->
+                    FilterChip(label, theme == key) { theme = key; context.setThemeMode(key); ThemeController.set(key) }
                 }
             }
         }
         Hairline()
 
         SectionHeader("DOWNLOADS")
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Storage folder", style = MaterialTheme.typography.titleSmall)
-                MonoLabel(context.folderLabel(folder), modifier = Modifier.padding(top = 2.dp))
-            }
-            GhostButton("Change", onClick = { folderPicker.launch(null) })
+        SettingRow("Save books to", context.folderLabel(folder)) {
+            GhostButton("CHANGE", { folderPicker.launch(null) })
         }
         if (folder != null) {
-            GhostButton("Use app storage", onClick = { context.setFolderUri(null); folder = null })
+            SmallAction("USE THE DOWNLOAD FOLDER INSTEAD") { context.setFolderUri(null); folder = null }
         }
-        GhostButton("Clear download cache", onClick = { try { context.cacheDir.resolve("downloads").deleteRecursively() } catch (_: Exception) {} }, modifier = Modifier.padding(top = 8.dp))
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Download on Wi-Fi only", style = MaterialTheme.typography.titleSmall)
-                MonoLabel("Other downloads wait until Wi-Fi is available")
-            }
-            FilterChip("ON", wifiOnly) { wifiOnly = true; context.setWifiOnly(true) }
-            Spacer(Modifier.width(6.dp))
-            FilterChip("OFF", !wifiOnly) { wifiOnly = false; context.setWifiOnly(false) }
+        Hairline()
+        SettingRow("Wi-Fi only", "Wait for Wi-Fi before downloading") {
+            androidx.compose.material3.Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it; context.setWifiOnly(it) })
         }
+        Hairline()
 
-        SectionHeader("VOICES FOR AUDIOBOOKS")
+        SectionHeader("LISTENING")
+        SettingRow(
+            "Voice",
+            ttsEngines.firstOrNull { it.first == ttsEngine }?.second ?: "Phone default",
+        ) { GhostButton("CHANGE", { enginePicker = true }) }
         Text(
-            "Audiobook creation uses a speech engine installed on this phone. System voices are basic; Piper and RHVoice are free, on-device engines with much more natural voices. Install one, then choose it here.",
+            "Used for read-aloud and for making audiobooks. The phone's built-in voice is basic; free engines such as Piper or RHVoice sound far more natural. Install one, then pick it here.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhostButton("PIPER TTS", {
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://play.google.com/store/search?q=piper%20tts&c=apps"))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
-            })
-            GhostButton("RHVOICE", {
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://play.google.com/store/search?q=rhvoice&c=apps"))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
-            })
+            GhostButton("GET PIPER", { openUrl(context, "https://play.google.com/store/search?q=piper%20tts&c=apps") })
+            GhostButton("GET RHVOICE", { openUrl(context, "https://play.google.com/store/search?q=rhvoice&c=apps") })
         }
         Spacer(Modifier.height(8.dp))
-        GhostButton(
-            "VOICE ENGINE: ${ttsEngines.firstOrNull { it.first == ttsEngine }?.second ?: "SYSTEM DEFAULT"}",
-            { enginePicker = true },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
-        MonoLabel("AUDIOBOOK FILE FORMAT")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip("M4A (SMALLER)", audioFormat == "m4a") {
-                audioFormat = "m4a"
-                context.setAudioFormat("m4a")
-            }
-            FilterChip("WAV", audioFormat == "wav") {
-                audioFormat = "wav"
-                context.setAudioFormat("wav")
+        Hairline()
+        SettingRow("Audiobook files", if (audioFormat == "m4a") "M4A — about 10× smaller" else "WAV — uncompressed, very large") {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip("M4A", audioFormat == "m4a") { audioFormat = "m4a"; context.setAudioFormat("m4a") }
+                FilterChip("WAV", audioFormat == "wav") { audioFormat = "wav"; context.setAudioFormat("wav") }
             }
         }
         Hairline()
 
-        if (enginePicker) {
-            AlertDialog(
-                onDismissRequest = { enginePicker = false },
-                title = { Text("Speech engine", style = MaterialTheme.typography.titleMedium) },
-                text = {
-                    Column {
-                        Text(
-                            "System default",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (ttsEngine == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp).clickable {
-                                ttsEngine = null
-                                context.setTtsEngine(null)
-                                enginePicker = false
-                            },
-                        )
-                        ttsEngines.forEach { (pkg, label) ->
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (pkg == ttsEngine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp).clickable {
-                                    ttsEngine = pkg
-                                    context.setTtsEngine(pkg)
-                                    enginePicker = false
-                                },
-                            )
-                        }
-                        if (ttsEngines.isEmpty()) {
-                            Text("No extra speech engines found. Install Piper or RHVoice, then reopen Settings.", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onClick = { enginePicker = false }) { Text("CLOSE") } },
-                containerColor = MaterialTheme.colorScheme.surface,
-            )
-        }
-
-        SectionHeader("SITE")
-        Text("Base URL", style = MaterialTheme.typography.titleSmall)
-        Spacer(Modifier.height(6.dp))
-        SearchField(value = baseUrl, onValue = { baseUrl = it }, onSearch = {}, placeholder = "https://annas-archive.gl")
-        Spacer(Modifier.height(8.dp))
-        GhostButton("Apply", onClick = {
-            val v = baseUrl.trim().ifBlank { "https://annas-archive.gl" }
-            context.setBaseUrl(v)
-            try { com.monochrome.annas.Native.setBaseUrl(v) } catch (_: Exception) {}
-            scope.launch { runCatching { WebFetch.warmup(v) } }
-        })
-
-        SectionHeader("LIBRARY BACKUP")
+        SectionHeader("ANNA'S ARCHIVE ACCOUNT")
         Text(
-            "Save your bookmark list, reading positions, audiobook links, preferences and library index to a JSON file. Book files stay on your device.",
+            "Optional. Members get fast downloads. Sign in on the site inside the app; Quiet Archive then uses that session.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhostButton("EXPORT", { backupExport.launch("quiet-archive-backup.json") })
-            GhostButton("IMPORT", { backupImport.launch(arrayOf("application/json", "*/*")) })
-        }
-        if (backupStatus.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            MonoLabel(backupStatus)
-        }
-        Hairline()
-
-        SectionHeader("CATALOGS")
-        Text("Browse a Calibre or other OPDS catalog by its feed URL.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(8.dp))
-        GhostButton("BROWSE OPDS CATALOG", { opdsOpen = true }, modifier = Modifier.fillMaxWidth())
-        Hairline()
-
-        SectionHeader("ACCOUNT")
-        Text("Anna's Archive membership unlocks fast downloads and raises search limits. Sign in on the site in a secure in-app browser; this app reuses that session.", style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(8.dp))
-        GhostButton("SIGN IN ON THE SITE", { showSignIn = true }, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
-        GhostButton("SYNC SESSION COOKIES", {
-            scope.launch {
-                loginStatus = try {
-                    val cookie = android.webkit.CookieManager.getInstance().getCookie(context.getBaseUrl())
-                    if (cookie.isNullOrBlank()) "No session cookies yet — sign in first."
-                    else {
-                        Repo.setCookies(cookie)
-                        "Session synced (${cookie.split(";").size} cookies)."
-                    }
-                } catch (e: Exception) { e.message ?: "Sync failed" }
-            }
-        }, modifier = Modifier.fillMaxWidth())
+        GhostButton("SIGN IN", { showSignIn = true }, modifier = Modifier.fillMaxWidth())
         if (loginStatus.isNotBlank()) MonoLabel(loginStatus, modifier = Modifier.padding(top = 6.dp))
+        Spacer(Modifier.height(8.dp))
+        Hairline()
+
+        SectionHeader("LIBRARY")
+        SettingRow("Backup", "Bookmarks, reading places, audiobook links and settings. Book files stay on the phone.") {}
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("SAVE BACKUP", { backupExport.launch("quiet-archive-backup.json") }, modifier = Modifier.weight(1f))
+            GhostButton("RESTORE", { backupImport.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.weight(1f))
+        }
+        if (backupStatus.isNotBlank()) MonoLabel(backupStatus, modifier = Modifier.padding(top = 6.dp))
+        Spacer(Modifier.height(8.dp))
+        Hairline()
+        SettingRow("Other catalogs", "Browse a Calibre or other OPDS catalog") {
+            GhostButton("OPEN", { opdsOpen = true })
+        }
+        Hairline()
+
+        SectionHeader("ADVANCED")
+        Text("Site address", style = MaterialTheme.typography.titleSmall)
+        Text("Change only if the default address stops working.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SearchField(value = baseUrl, onValue = { baseUrl = it }, onSearch = {}, placeholder = "https://annas-archive.gl", modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            GhostButton("SAVE", {
+                val v = baseUrl.trim().trimEnd('/').ifBlank { "https://annas-archive.gl" }
+                baseUrl = v
+                context.setBaseUrl(v)
+                try { com.monochrome.annas.Native.setBaseUrl(v) } catch (_: Exception) {}
+                scope.launch { runCatching { WebFetch.warmup(v) } }
+                android.widget.Toast.makeText(context, "Site address saved", android.widget.Toast.LENGTH_SHORT).show()
+            })
+        }
+        Spacer(Modifier.height(8.dp))
+        Hairline()
+        SettingRow("Cached data", "Covers, recent results and temporary files · $cacheInfo") {
+            GhostButton("CLEAR", {
+                scope.launch {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        listOf("covers", "search", "tts").forEach { runCatching { context.cacheDir.resolve(it).deleteRecursively() } }
+                    }
+                    cacheInfo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { formatBytes(cacheSize()) }
+                }
+            })
+        }
+        Hairline()
+        SettingRow("Keep crash reports", "Stored on this phone only, so you can share one if something breaks") {
+            androidx.compose.material3.Switch(checked = crashOptIn, onCheckedChange = {
+                crashOptIn = it
+                context.getSharedPreferences("annas", Context.MODE_PRIVATE).edit().putBoolean("crash_reporting", it).apply()
+            })
+        }
+        if (crashOptIn) SmallAction("SHARE LAST CRASH REPORT") { com.monochrome.annas.util.CrashLog.share(context) }
         Hairline()
 
         SectionHeader("SUPPORT")
         Text("Quiet Archive is free, ad-free and open source. If it makes your reading a little better, you can buy the developer a coffee.", style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(10.dp))
-        DonateRow("Pay with PayPal", "ssuvamm@gmail.com", DONATE_PAYPAL_URL)
+        DonateRow("Pay with PayPal", DONATE_PAYPAL_EMAIL, DONATE_PAYPAL_URL)
         Spacer(Modifier.height(8.dp))
-        DonateRow("Pay with UPI (India)", "ssuvamm@oksbi", DONATE_UPI_URL)
+        DonateRow("Pay with UPI (India)", DONATE_UPI_ID, DONATE_UPI_URL)
         Hairline()
 
         SectionHeader("ABOUT")
-        Text("Quiet Archive — a reader for Anna's Archive", style = MaterialTheme.typography.titleSmall)
-        MonoLabel("Rust core \u00b7 Jetpack Compose \u00b7 monochrome", modifier = Modifier.padding(top = 2.dp))
-        Spacer(Modifier.height(8.dp))
-        GhostButton("Storage stats", onClick = {
-            try {
-                val o = org.json.JSONObject(com.monochrome.annas.Native.storageStats())
-                stats = "${o.optInt("count")} books \u00b7 ${formatBytes(o.optLong("bytes", 0))} \u00b7 ${o.optInt("unread")} unread"
-            } catch (_: Exception) { stats = "unavailable" }
-        })
-        if (stats.isNotBlank()) MonoLabel(stats, modifier = Modifier.padding(top = 6.dp))
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Save crash reports on device", style = MaterialTheme.typography.titleSmall)
-                MonoLabel("Only stored locally; nothing is uploaded")
-            }
-            FilterChip("ON", crashOptIn) {
-                crashOptIn = true
-                context.getSharedPreferences("annas", Context.MODE_PRIVATE).edit().putBoolean("crash_reporting", true).apply()
-            }
-            Spacer(Modifier.width(6.dp))
-            FilterChip("OFF", !crashOptIn) {
-                crashOptIn = false
-                context.getSharedPreferences("annas", Context.MODE_PRIVATE).edit().putBoolean("crash_reporting", false).apply()
-            }
+        val version = remember {
+            runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
         }
-        Spacer(Modifier.height(8.dp))
-        GhostButton("SHARE LAST CRASH REPORT", { com.monochrome.annas.util.CrashLog.share(context) }, modifier = Modifier.fillMaxWidth())
+        Text("Quiet Archive $version", style = MaterialTheme.typography.titleSmall)
+        Text("A quiet reader and listener for Anna's Archive.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
+    }
+
+    if (enginePicker) {
+        AlertDialog(
+            onDismissRequest = { enginePicker = false },
+            title = { Text("Voice", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column {
+                    Text(
+                        "Phone default",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (ttsEngine == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            ttsEngine = null
+                            context.setTtsEngine(null)
+                            enginePicker = false
+                        }.padding(vertical = 10.dp),
+                    )
+                    ttsEngines.forEach { (pkg, label) ->
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (pkg == ttsEngine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                ttsEngine = pkg
+                                context.setTtsEngine(pkg)
+                                enginePicker = false
+                            }.padding(vertical = 10.dp),
+                        )
+                    }
+                    if (ttsEngines.size <= 1) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Only the phone's voice is installed. Install Piper or RHVoice for better voices, then come back.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { enginePicker = false }) { Text("CLOSE") } },
+            containerColor = MaterialTheme.colorScheme.surface,
+        )
     }
 
     if (showSignIn) {
@@ -368,10 +324,10 @@ val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.Ope
             scope.launch {
                 loginStatus = try {
                     val cookie = android.webkit.CookieManager.getInstance().getCookie(context.getBaseUrl())
-                    if (cookie.isNullOrBlank()) "No session cookies found."
+                    if (cookie.isNullOrBlank()) "Not signed in yet."
                     else {
                         Repo.setCookies(cookie)
-                        "Session synced (${cookie.split(";").size} cookies)."
+                        "Session saved. Downloads will use your account."
                     }
                 } catch (e: Exception) { e.message ?: "Sync failed" }
             }
@@ -456,5 +412,23 @@ private fun SignInDialog(baseUrl: String, onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingRow(title: String, detail: String, trailing: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(10.dp))
+        trailing()
+    }
+}
+
+private fun openUrl(context: Context, url: String) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }

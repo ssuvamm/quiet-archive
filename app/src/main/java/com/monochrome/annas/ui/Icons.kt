@@ -102,4 +102,17 @@ object MonoIcons {
             moveTo(20f, 14f); lineTo(17f, 14f); lineTo(17f, 19f); lineTo(19f, 19f); lineTo(20f, 18f); close()
         }
     }.build()
+
+    val Play: ImageVector = ImageVector.Builder("Play", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(7f, 4.5f); lineTo(19f, 12f); lineTo(7f, 19.5f); close()
+        }
+    }.build()
+
+    val Pause: ImageVector = ImageVector.Builder("Pause", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(6.5f, 4.5f); lineTo(10f, 4.5f); lineTo(10f, 19.5f); lineTo(6.5f, 19.5f); close()
+            moveTo(14f, 4.5f); lineTo(17.5f, 4.5f); lineTo(17.5f, 19.5f); lineTo(14f, 19.5f); close()
+        }
+    }.build()
 }

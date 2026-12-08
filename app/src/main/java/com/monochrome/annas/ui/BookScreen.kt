@@ -44,14 +44,15 @@ fun BookScreen(
     preview: SearchResult?,
     vm: AppViewModel,
     onBack: () -> Unit,
-    onOpenDownloaded: (com.monochrome.annas.data.LibraryItem) -> Unit,
+    onRead: (com.monochrome.annas.data.LibraryItem) -> Unit,
     onListen: (com.monochrome.annas.data.LibraryItem) -> Unit,
 ) {
     val context = LocalContext.current
-    LaunchedEffect(url) { vm.openBook(url, null) }
-    val book = vm.book
-    // Library and download state must be observed, not read once: otherwise
-    // the OPEN/DOWNLOAD buttons keep the values they had on first composition.
+    LaunchedEffect(url) { vm.openBook(url, preview) }
+    // Only show the book this screen is for — never the previous one while
+    // the new page loads.
+    val book = vm.book?.takeIf { vm.bookUrl == url }
+    val loading = book == null && (vm.bookLoading || vm.bookUrl != url)
     val library by vm.library.collectAsState()
     val downloads by com.monochrome.annas.data.Downloads.tasks.collectAsState()
     val inLibrary = library.firstOrNull { it.id == book?.id }
@@ -61,16 +62,29 @@ fun BookScreen(
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(MonoIcons.Back, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface) }
             Spacer(Modifier.weight(1f))
-            MonoLabel("BOOK")
-            Spacer(Modifier.weight(1f))
             IconButton(onClick = { openInBrowser(context, url) }) { Icon(MonoIcons.Open, contentDescription = "Open on site", tint = MaterialTheme.colorScheme.onSurface) }
         }
-        if (vm.bookLoading && book == null) {
-            Column(Modifier.fillMaxSize().padding(24.dp)) { ProgressLine(); Spacer(Modifier.height(12.dp)); Text("Loading…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        } else if (vm.bookError != null && book == null) {
-            Column(Modifier.fillMaxSize().padding(24.dp)) { ErrorBanner(vm.bookError!!, onRetry = { vm.openBook(url, null) }) }
-        } else if (book != null) {
-            BookContent(book, vm, context, inLibrary, task, onOpenDownloaded, onListen)
+        when {
+            book != null -> BookContent(book, vm, context, inLibrary, task, onRead, onListen)
+            loading -> Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+                if (preview != null) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        CoverImage(preview.cover, 112.dp, 168.dp)
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(preview.title, style = MaterialTheme.typography.headlineMedium)
+                            if (preview.authors.isNotEmpty()) Text(preview.authors.joinToString(", "), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+                ProgressLine()
+                Spacer(Modifier.height(8.dp))
+                Text("Loading book details…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            else -> Column(Modifier.fillMaxSize().padding(24.dp)) {
+                ErrorBanner(vm.bookError ?: "Could not load this book.", onRetry = { vm.openBook(url, preview) })
+            }
         }
     }
 }
@@ -82,23 +96,17 @@ private fun BookContent(
     context: Context,
     inLibrary: com.monochrome.annas.data.LibraryItem?,
     task: com.monochrome.annas.data.DownloadProgress?,
-    onOpenDownloaded: (com.monochrome.annas.data.LibraryItem) -> Unit,
+    onRead: (com.monochrome.annas.data.LibraryItem) -> Unit,
     onListen: (com.monochrome.annas.data.LibraryItem) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var sourcesOpen by remember { mutableStateOf(false) }
     val active = task != null && task.state in setOf("queued", "downloading", "waiting", "saving")
     val failed = task?.state == "error" && !task.error.isNullOrBlank()
-    val percent = if (task != null && task.total > 0) (task.received * 100 / task.total).toInt() else 0
     val saved = book.id in vm.savedIds
-    val primaryLabel = when {
-        inLibrary != null -> "OPEN"
-        active -> if (task?.state == "saving") "SAVING…" else if (task?.state == "waiting") "WAITING…" else "DOWNLOADING $percent%"
-        failed -> "RETRY DOWNLOAD"
-        else -> "DOWNLOAD"
-    }
+    val bestLink = book.downloads.firstOrNull { it.kind == "slow" } ?: book.downloads.firstOrNull { it.kind != "external" }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-        Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.Top) {
             CoverImage(book.cover, 112.dp, 168.dp)
             Spacer(Modifier.width(16.dp))
@@ -109,58 +117,79 @@ private fun BookContent(
                 RatingRow(book.rating, book.quality)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (book.metadata.firstOrNull { it.label.equals("File", true) }?.value != null) Tag(book.metadata.firstOrNull { it.label.equals("File", true) }!!.value)
-                    if (book.metadata.firstOrNull { it.label.equals("Language", true) }?.value != null) Tag(book.metadata.firstOrNull { it.label.equals("Language", true) }!!.value)
+                    book.metadata.firstOrNull { it.label.equals("Format", true) }?.value?.let { Tag(it.trim('.', ' ')) }
+                    book.metadata.firstOrNull { it.label.equals("Language", true) }?.value?.let { Tag(it) }
                 }
             }
         }
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Slow servers work for guests; fast ones need a member account.
-            PrimaryButton(primaryLabel, {
-                if (inLibrary != null) {
-                    onOpenDownloaded(inLibrary)
-                } else {
-                    vm.startDownload(book, book.downloads.firstOrNull { it.kind == "slow" } ?: book.downloads.firstOrNull())
+
+        when {
+            inLibrary != null -> {
+                // Downloaded: read it, and listen to it.
+                val readable = com.monochrome.annas.data.Reader.isReadable(inLibrary) || com.monochrome.annas.data.Reader.isAudio(inLibrary)
+                PrimaryButton(
+                    if (com.monochrome.annas.data.Reader.isAudio(inLibrary)) "PLAY" else if (readable) "READ" else "OPEN WITH…",
+                    { onRead(inLibrary) },
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = MonoIcons.Book,
+                )
+                if (!com.monochrome.annas.data.Reader.isAudio(inLibrary) && com.monochrome.annas.data.Reader.isReadable(inLibrary)) {
+                    Spacer(Modifier.height(8.dp))
+                    when {
+                        book.id in vm.audioLinks -> GhostButton("LISTEN TO AUDIOBOOK", { onListen(inLibrary) }, modifier = Modifier.fillMaxWidth())
+                        vm.isAudiobookPending(book.id) -> GhostButton(
+                            if (vm.audiobookCurrent == book.id) "MAKING AUDIOBOOK · ${vm.audiobookProgress}" else "AUDIOBOOK QUEUED",
+                            {},
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = false,
+                        )
+                        else -> GhostButton("MAKE AUDIOBOOK", { vm.audiobookify(listOf(inLibrary)) }, modifier = Modifier.fillMaxWidth())
+                    }
                 }
-            }, modifier = Modifier.weight(1f), enabled = !active, icon = if (inLibrary != null) MonoIcons.Open else MonoIcons.Download)
-            GhostButton(if (saved) "SAVED" else "SAVE", { vm.saveBookmark(book.id, book) }, modifier = Modifier, selected = saved)
-        }
-        if (inLibrary != null) {
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                GhostButton(if (vm.audiobookStatus != null) "CREATING…" else "AUDIOBOOKIFY", {
-                    vm.audiobookify(listOf(inLibrary))
-                })
-                if (book.id in vm.audioLinks) {
-                    GhostButton("LISTEN", { onListen(inLibrary) })
+                Spacer(Modifier.height(6.dp))
+                MonoLabel("In your library · ${formatBytes(inLibrary.size)}")
+            }
+            active -> {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        if (task?.state == "downloading" && task.total > 0) {
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { task.received.toFloat() / task.total },
+                                modifier = Modifier.fillMaxWidth().height(2.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                        } else {
+                            ProgressLine()
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(task?.let { downloadStateLabel(it) } ?: "", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    GhostButton("CANCEL", { com.monochrome.annas.data.Downloads.cancel(context, book.id) })
                 }
             }
-        }
-        if (active) {
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    ProgressLine()
-                    Spacer(Modifier.height(4.dp))
-                    MonoLabel(
-                        when {
-                            task?.state == "saving" -> "Saving to your phone…"
-                            task?.state == "waiting" -> task.error ?: "Waiting for the site…"
-                            else -> "$percent%  ${formatSpeed(task?.speed ?: 0)}"
-                        },
+            else -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton(
+                        if (failed) "TRY AGAIN" else "DOWNLOAD",
+                        { vm.startDownload(book, bestLink) },
+                        modifier = Modifier.weight(1f),
+                        enabled = book.downloads.isNotEmpty(),
+                        icon = MonoIcons.Download,
                     )
+                    GhostButton(if (saved) "SAVED ✓" else "SAVE", { vm.saveBookmark(book.id, book) }, selected = saved)
                 }
-                Spacer(Modifier.width(10.dp))
-                GhostButton("CANCEL", { com.monochrome.annas.data.Downloads.cancel(context, book.id) })
+                if (failed) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(vm.friendlyError(task?.error), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(6.dp))
+                MonoLabel(if (saved) "Saved for later in Library" else "Save keeps it in Library without downloading")
             }
         }
-        if (failed && !active) {
-            Spacer(Modifier.height(10.dp))
-            ErrorBanner(task?.error ?: "Download failed", onRetry = {
-                vm.startDownload(book, book.downloads.firstOrNull { it.kind == "slow" } ?: book.downloads.firstOrNull())
-            })
-        }
+
         if (book.description != null) {
             SectionHeader("DESCRIPTION")
             Text(book.description, style = MaterialTheme.typography.bodyMedium, maxLines = if (expanded) Int.MAX_VALUE else 6, overflow = TextOverflow.Ellipsis)
@@ -177,8 +206,18 @@ private fun BookContent(
             }
         }
         if (book.downloads.isNotEmpty()) {
-            SectionHeader("FILES")
-            book.downloads.forEach { link -> FileRow(link, book, vm) }
+            SectionHeader("DOWNLOAD SOURCES (${book.downloads.size})", trailing = {
+                SmallAction(if (sourcesOpen) "HIDE" else "SHOW") { sourcesOpen = !sourcesOpen }
+            })
+            if (sourcesOpen) {
+                Text(
+                    "DOWNLOAD tries these for you, moving on if one fails. Pick one only if you want a specific source.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                book.downloads.forEach { link -> FileRow(link, book, vm) }
+            }
         } else {
             SectionHeader("DOWNLOAD")
             Column(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outline, androidx.compose.foundation.shape.RoundedCornerShape(2.dp)).padding(14.dp)) {
@@ -228,7 +267,14 @@ private fun FileRow(link: LinkRow, book: Book, vm: AppViewModel) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(link.label, style = MaterialTheme.typography.bodyMedium)
-            MonoLabel(link.kind)
+            MonoLabel(
+                when (link.kind) {
+                    "slow" -> "Free server"
+                    "fast" -> "Members only"
+                    "external" -> "Opens in browser"
+                    else -> link.kind
+                },
+            )
         }
         Icon(
             if (external) MonoIcons.Open else MonoIcons.Download,

@@ -4,6 +4,54 @@ All notable changes to Quiet Archive are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-09
+
+### Changed
+- Navigation is now four tabs — Library, Listen, Search, Settings. The
+  duplicate EBOOKS tab is gone, and the old AUDIO tab became Listen.
+- Library has two clear lists: Downloaded (with reading progress and an
+  audiobook badge) and Saved (bookmarked, not yet downloaded). Downloaded
+  books no longer also appear under Saved.
+- Downloads and audiobook creation share one status strip above the tabs,
+  so it no longer covers list items. Making an audiobook no longer blocks
+  the whole app with a dialog.
+- Book page shows one set of actions for its state: Download + Save, a
+  progress row with Cancel, or Read + Listen / Make audiobook once
+  downloaded. Mirror links moved into a collapsed "Download sources" list.
+- Reader controls are reorganised: Contents (chapters, bookmarks, notes), Aa
+  (display only), a Listen button that offers read-aloud or making an
+  audiobook, and a ⋮ menu for the rest. The reader's separate audiobook
+  export was removed in favour of the shared queue.
+- Swiping in the reader now turns pages by default and continues into the
+  next or previous chapter at the edges; edge taps do the same.
+- Search shows recent searches as a list, the filter button shows how many
+  filters are on, and the language filter uses the codes the site expects.
+- Settings are grouped into Appearance, Downloads, Listening, Account,
+  Library and Advanced, with plain-language descriptions.
+
+### Added
+- A mini player on every tab while an audiobook is loaded, and tapping the
+  playback notification opens the app.
+- Audiobook queue: pick several books at once in Listen; tapping
+  "Make audiobook" while another is running queues it instead of doing
+  nothing. Queued books can be removed, and Stop clears the queue.
+- Delete just an audiobook (keeping the book) from Listen.
+- Player: larger controls, time left at the current speed, sleep timer that
+  fades out over the last 15 seconds and can be turned off, "Read the book".
+
+### Fixed
+- The book page could briefly show the previous book, and reloaded on every
+  BACK; pages are now cached and each load only updates its own page.
+- Library tab, filters and scroll position no longer reset after BACK.
+- Re-opening the player no longer restarts or un-pauses the audiobook, a
+  finished audiobook starts over on play, and an unplayable file shows an
+  error instead of a silent blank player.
+- The chapter list dialog had a broken height; reader RETRY now retries.
+- Read-aloud no longer stops partway through long chapters.
+- Search no longer runs for an empty query, no longer pages past the last
+  result, and clears old errors when showing cached results.
+- Removed the "with downloads" search filter, which did nothing.
+
 ## [1.5.0] - 2026-11-20
 
 ### Added

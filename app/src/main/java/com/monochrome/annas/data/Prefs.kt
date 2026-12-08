@@ -17,7 +17,7 @@ fun Context.setFolderUri(v: String?) { sp().edit().putString("folder_uri", v).ap
 
 /** Human readable label for the picked storage folder, e.g. "Internal storage/Download/Books". */
 fun Context.folderLabel(uri: String?): String {
-    if (uri.isNullOrBlank()) return "App storage (no permission needed)"
+    if (uri.isNullOrBlank()) return "Download folder (default)"
     return try {
         val docId = java.net.URLDecoder.decode(uri.substringAfter("/tree/", ""), "UTF-8")
         val volume = docId.substringBefore(':')
@@ -153,7 +153,7 @@ fun Context.setReaderMargin(v: Int) { sp().edit().putInt("reader_margin", v).app
 fun Context.getReaderBrightness(): Float = sp().getFloat("reader_brightness", 1f)
 fun Context.setReaderBrightness(v: Float) { sp().edit().putFloat("reader_brightness", v).apply() }
 
-fun Context.getReaderSwipeMode(): String = sp().getString("reader_swipe", "chapters") ?: "chapters"
+fun Context.getReaderSwipeMode(): String = sp().getString("reader_swipe", "pages") ?: "pages"
 fun Context.setReaderSwipeMode(v: String) { sp().edit().putString("reader_swipe", v).apply() }
 
 fun Context.getReaderTapZones(): Boolean = sp().getBoolean("reader_tap_zones", false)

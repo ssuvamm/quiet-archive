@@ -159,10 +159,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun search(reset: Boolean = true) {
-        if (searchQuery.isNotBlank()) {
-            context.addSearchHistory(searchQuery)
+        if (searchQuery.isBlank()) return
+        if (reset) {
+            context.addSearchHistory(searchQuery.trim())
             refreshHistory()
         }
+        searchError = null
         if (reset) { searchPage = 1; searchResults = emptyList(); searchExhausted = false }
         // Instant results from a recent search, refreshed at most every 30 min.
         cachedSearch()?.let { cached ->
@@ -249,6 +251,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Back to the recent-searches view. */
+    fun clearResults() {
+        searchResults = emptyList()
+        searchError = null
+        searchHasMore = false
+        searchExhausted = false
+        searchPage = 1
+    }
+
     fun clearSearchHistory() {
         context.clearSearchHistory()
         refreshHistory()
@@ -265,51 +276,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadMore() {
-        if (searchLoading || searchExhausted) return
+        if (searchLoading || searchExhausted || !searchHasMore || searchResults.isEmpty()) return
         searchPage++
         search(false)
     }
 
+    private val bookCache = mutableMapOf<String, Book>()
+
     fun openBook(url: String, preview: SearchResult?) {
         bookUrl = url
-        book = null
         bookError = null
+        bookCache[url]?.let { cached ->
+            book = cached
+            bookLoading = false
+            return
+        }
+        book = null
         bookLoading = true
         viewModelScope.launch {
+            var loaded: Book? = null
+            var error: String? = null
             try {
-                var raw: String? = null
                 // Fast path: native HTTP client (site JSON record).
                 try {
-                    val r = Repo.book(url)
-                    val o = org.json.JSONObject(r)
-                    if (o.optBoolean("ok", false)) raw = r else if (!isDdg(o.optString("error"))) {
-                        bookError = friendlyError(o.optString("error"))
-                    }
+                    val o = org.json.JSONObject(Repo.book(url))
+                    if (o.optBoolean("ok", false)) loaded = parseBook(o.toString())
+                    else if (!isDdg(o.optString("error"))) error = friendlyError(o.optString("error"))
                 } catch (_: Exception) {}
-                // Slow path: WebView bridge.
-                if (raw == null && bookError == null) {
+                // Slow path: the browser session, which passes the site's check.
+                if (loaded == null && error == null) {
                     try {
-                        // The /db/aarecord JSON endpoint is not exposed on the
-                        // .gl deployment — fetch the /md5/<hash> page itself.
-                        val html = WebFetch.fetch(url)
-                        raw = Repo.parseBookHtml(html, url)
+                        val o = org.json.JSONObject(Repo.parseBookHtml(WebFetch.fetch(url), url))
+                        if (o.optBoolean("ok", false)) loaded = parseBook(o.toString())
+                        else error = friendlyError(o.optString("error"))
                     } catch (e: Exception) {
-                        bookError = friendlyError(e.message)
+                        error = friendlyError(e.message)
                     }
-                }
-                if (raw != null) {
-                    val o = org.json.JSONObject(raw)
-                    if (o.optBoolean("ok", false)) {
-                        book = parseBook(raw)
-                    } else {
-                        bookError = friendlyError(o.optString("error"))
-                    }
-                } else if (bookError == null) {
-                    bookError = "Could not load this book."
                 }
             } catch (e: Exception) {
-                bookError = friendlyError(e.message)
-            } finally {
+                error = friendlyError(e.message)
+            }
+            if (loaded != null) bookCache[url] = loaded
+            // Only the page still on screen gets this result.
+            if (bookUrl == url) {
+                book = loaded
+                bookError = if (loaded == null) error ?: "Could not load this book." else null
                 bookLoading = false
             }
         }
@@ -336,6 +347,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteItem(item: LibraryItem, onDone: () -> Unit = {}) {
+        if (AudioController.nowPlaying.value == item.id) {
+            AudioController.stop()
+            com.monochrome.annas.AudioPlayerService.stop(context)
+        }
         viewModelScope.launch {
             try {
                 if (item.uri != null) {
@@ -351,11 +366,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (_: Exception) {}
             }
             context.setAudiobookUri(item.id, null)
+            removeFromAudiobookQueue(item.id)
             audioLinks = context.getAudiobookLinks()
             Repo.deleteItem(item.id)
             refreshLibrary()
             onDone()
         }
+    }
+
+    /** Remove a generated audiobook but keep the book itself. */
+    fun deleteAudiobook(item: LibraryItem) {
+        val link = context.getAudiobookUri(item.id) ?: return
+        if (AudioController.nowPlaying.value == item.id) {
+            AudioController.stop()
+            com.monochrome.annas.AudioPlayerService.stop(context)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { context.contentResolver.delete(android.net.Uri.parse(link), null, null) }
+        }
+        context.setAudiobookUri(item.id, null)
+        context.setAudioPosition(item.id, 0)
+        audioLinks = context.getAudiobookLinks()
     }
 
     fun startDownload(book: Book, link: com.monochrome.annas.data.LinkRow?, replace: Boolean = false) {
@@ -390,9 +421,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     var audioLinks by mutableStateOf(context.getAudiobookLinks())
         private set
+    /** Title + chapter progress of the audiobook being made, or null when idle. */
     var audiobookStatus by mutableStateOf<String?>(null)
         private set
     var audiobookProgress by mutableStateOf("")
+        private set
+    /** Id of the book being converted right now. */
+    var audiobookCurrent by mutableStateOf<String?>(null)
+        private set
+    /** Books waiting their turn (not including the current one). */
+    var audiobookQueue by mutableStateOf<List<LibraryItem>>(emptyList())
         private set
     private var audiobookJob: Job? = null
     private var stopCollector: Job? = null
@@ -402,9 +440,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshSaved(force = true)
     }
 
-    /** Create audiobooks for one or more books; the whole queue can be stopped. */
+    fun isAudiobookPending(id: String): Boolean =
+        audiobookCurrent == id || audiobookQueue.any { it.id == id }
+
+    /**
+     * Queue books for conversion. Tapping while another book is converting
+     * adds to the queue instead of silently doing nothing.
+     */
     fun audiobookify(items: List<LibraryItem>) {
-        if (audiobookJob?.isActive == true || items.isEmpty()) return
+        val fresh = items.filter { !Reader.isAudio(it) && !isAudiobookPending(it.id) }
+        if (fresh.isEmpty()) return
+        audiobookQueue = audiobookQueue + fresh
+        if (audiobookJob?.isActive == true) {
+            android.widget.Toast.makeText(context, "Added to the audiobook queue", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        runAudiobookQueue()
+    }
+
+    fun removeFromAudiobookQueue(id: String) {
+        audiobookQueue = audiobookQueue.filterNot { it.id == id }
+    }
+
+    private fun runAudiobookQueue() {
         val wakeLock = runCatching {
             (context.getSystemService(android.os.PowerManager::class.java))
                 ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "quietarchive:audiobook")
@@ -420,18 +478,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         audiobookJob = viewModelScope.launch {
             var completed = 0
             try {
-                items.forEachIndexed { index, item ->
-                    audiobookProgress = "${index + 1} / ${items.size}"
+                while (audiobookQueue.isNotEmpty()) {
+                    val item = audiobookQueue.first()
+                    audiobookQueue = audiobookQueue.drop(1)
+                    audiobookCurrent = item.id
                     audiobookStatus = item.title
-                    AudiobookExportController.update(true, item.title, audiobookProgress)
+                    audiobookProgress = "Preparing…"
+                    val waiting = if (audiobookQueue.isEmpty()) "" else " · ${audiobookQueue.size} queued"
+                    AudiobookExportController.update(true, item.title, "Preparing…$waiting")
                     try {
                         val doc = Reader.open(context, item)
                         AudioExport.export(context, doc, item.title, item.id) { chapter, total ->
-                            val status = "chapter $chapter / $total"
-                            audiobookStatus = "${item.title} · $status"
-                            AudiobookExportController.update(true, item.title, audiobookProgress + " · " + status)
+                            audiobookProgress = "Chapter $chapter of $total"
+                            val queued = if (audiobookQueue.isEmpty()) "" else " · ${audiobookQueue.size} queued"
+                            AudiobookExportController.update(true, item.title, audiobookProgress + queued)
                         }
                         completed++
+                        audioLinks = context.getAudiobookLinks()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -443,16 +506,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             } finally {
-                audiobookStatus = null
-                audiobookProgress = ""
-                AudiobookExportController.update(false)
                 wakeLock?.let { runCatching { if (it.isHeld) it.release() } }
                 audioLinks = context.getAudiobookLinks()
-                audiobookJob = null
+                // A STOP followed by a new request may already own the state.
+                val me = coroutineContext[Job]
+                if (audiobookJob == null || audiobookJob === me) {
+                    audiobookStatus = null
+                    audiobookProgress = ""
+                    audiobookCurrent = null
+                    AudiobookExportController.update(false)
+                    audiobookJob = null
+                }
                 if (completed > 0) {
                     android.widget.Toast.makeText(
                         context,
-                        "$completed audiobook${if (completed == 1) "" else "s"} saved",
+                        "$completed audiobook${if (completed == 1) "" else "s"} ready in Listen",
                         android.widget.Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -460,17 +528,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Stop the current conversion and drop everything queued. */
     fun cancelAudiobookify() {
+        audiobookQueue = emptyList()
         AudioExport.cancel()
         audiobookJob?.cancel()
         audiobookJob = null
         audiobookStatus = null
         audiobookProgress = ""
+        audiobookCurrent = null
         AudiobookExportController.update(false)
     }
 
-    var hasDownloadsFilter by mutableStateOf(false)
-    val downloadAvailability = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    /** Which library sub-tab is showing; kept here so BACK doesn't reset it. */
+    var libraryTab by mutableStateOf(0)
 
     // Bookmarks that are not downloaded. Seeded from on-device metadata so
     // the SAVED tab shows real rows on the first frame after launch.
@@ -557,18 +628,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         context.setSavedBookCache(context.getSavedBookCache().filter { it.id in ids })
     }
 
-    // On the real Anna's Archive nearly every record offers a slow download,
-    // so the filter treats results as available unless a probe said otherwise.
-    fun checkDownloadAvailability() {
-        if (!hasDownloadsFilter) return
-        viewModelScope.launch {
-            searchResults.forEach { r ->
-                if (r.id !in downloadAvailability) {
-                    downloadAvailability[r.id] = true
-                }
-            }
-        }
-    }
     fun saveBookmark(id: String, book: Book? = null): Boolean {
         val now = context.toggleSaved(id)
         savedIds = context.getSavedBooks().toSet()

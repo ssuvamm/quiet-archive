@@ -82,8 +82,9 @@ class AudioPlayerService : Service() {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(AudioController.title.ifBlank { "Audiobook" })
             .setContentText(if (playing) "Playing · ${time(AudioController.position.value)}" else "Paused · ${time(AudioController.position.value)}")
-            .setOngoing(true)
+            .setOngoing(playing)
             .setOnlyAlertOnce(true)
+            .setContentIntent(openAppIntent())
             .addAction(action(android.R.drawable.ic_media_rew, "-30s", ACTION_BACK))
             .addAction(
                 if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
@@ -93,6 +94,12 @@ class AudioPlayerService : Service() {
             .addAction(action(android.R.drawable.ic_media_ff, "+30s", ACTION_FORWARD))
             .setStyle(MediaStyle().setMediaSession(AudioController.sessionToken))
         return builder.build()
+    }
+
+    private fun openAppIntent(): PendingIntent? {
+        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+        launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        return PendingIntent.getActivity(this, 1, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun actionPendingIntent(act: String): PendingIntent {
