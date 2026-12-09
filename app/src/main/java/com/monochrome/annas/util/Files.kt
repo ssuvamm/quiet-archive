@@ -22,7 +22,7 @@ fun openItem(context: Context, item: LibraryItem) {
     } catch (e: Exception) {
         Toast.makeText(
             context,
-            "No app can open this file. Install an ebook reader (e.g. KOReader or Readest) for MOBI/AZW3 books.",
+            "No app can open this file. Install a reader such as KOReader for DJVU and other formats.",
             Toast.LENGTH_LONG,
         ).show()
     }

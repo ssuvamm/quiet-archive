@@ -17,8 +17,8 @@ import java.util.zip.ZipInputStream
  * In-app reading support.
  *
  * EPUBs are unpacked once into the cache and read chapter by chapter, so
- * large books stay cheap to open. Plain text, Markdown, FB2 and loose HTML
- * are turned into the same chapter list. PDFs are paged by the reader screen
+ * large books stay cheap to open. Plain text, Markdown, FB2, MOBI/AZW/AZW3
+ * and loose HTML are turned into the same chapter list. PDFs are paged by the reader screen
  * itself (PdfRenderer).
  */
 data class ReaderChapter(val title: String, val href: String)
@@ -49,6 +49,7 @@ interface ReaderDocument {
 object Reader {
     private val TEXT_EXT = setOf("txt", "text", "md", "markdown")
     private val HTML_EXT = setOf("html", "htm", "xhtml")
+    private val MOBI_EXT = setOf("mobi", "azw", "azw3", "prc", "pdb")
     private val AUDIO_EXT = setOf("mp3", "m4a", "m4b", "aac", "ogg", "opus", "wav", "flac")
 
     fun extensionOf(item: LibraryItem): String {
@@ -62,6 +63,7 @@ object Reader {
     /** Formats the built-in reader understands. */
     fun isReadable(item: LibraryItem): Boolean = when (extensionOf(item)) {
         "epub", "fb2", "pdf" -> true
+        in MOBI_EXT -> true
         in TEXT_EXT -> true
         in HTML_EXT -> true
         else -> false
@@ -79,6 +81,7 @@ object Reader {
         when (val ext = extensionOf(item)) {
             "epub" -> openEpub(context, item)
             "fb2" -> openFb2(context, item)
+            in MOBI_EXT -> openMobi(context, item)
             in TEXT_EXT -> openText(context, item)
             in HTML_EXT -> openHtml(context, item)
             else -> throw IllegalArgumentException("This format can't be opened in the reader yet ($ext).")
@@ -284,6 +287,97 @@ object Reader {
         }
     }
 
+    // ---- MOBI / AZW / AZW3 -----------------------------------------------
+
+    private fun openMobi(context: Context, item: LibraryItem): ReaderDocument {
+        val book = Mobi.read(localFile(context, item))
+        val dir = File(context.cacheDir, "reader-mobi/${safeName(item.id)}").apply { mkdirs() }
+
+        // Images are written once next to the chapters so the page can load them.
+        val imageNames = HashMap<Int, String>()
+        book.images.forEachIndexed { i, bytes ->
+            if (bytes == null) return@forEachIndexed
+            val name = "img${i + 1}.${Mobi.imageType(bytes)}"
+            val f = File(dir, name)
+            if (!f.isFile || f.length() != bytes.size.toLong()) f.writeBytes(bytes)
+            imageNames[i + 1] = name
+        }
+
+        var html = book.html
+        // KF8 references: kindle:embed:XXXX (base 32, 1-based) in src, href or CSS url().
+        html = Regex("kindle:embed:([0-9A-Va-v]+)(\\?mime=[^\"')\\s]*)?").replace(html) { m ->
+            val index = m.groupValues[1].toIntOrNull(32)
+            index?.let { imageNames[it] } ?: ""
+        }
+        // MOBI 6 images: <img recindex="00012">.
+        html = Regex("(?i)<img\\b[^>]*>").replace(html) { m ->
+            val tag = m.value
+            val rec = Regex("(?i)recindex\\s*=\\s*[\"']?0*(\\d+)").find(tag)?.groupValues?.get(1)?.toIntOrNull()
+            when {
+                rec != null -> imageNames[rec]?.let { "<img src=\"$it\" alt=\"\">" } ?: ""
+                Regex("(?i)\\bsrc\\s*=\\s*[\"']\\s*[\"']").containsMatchIn(tag) -> ""
+                else -> tag
+            }
+        }
+        // Kindle-internal links don't resolve here; keep the text, drop the jump.
+        html = html.replace(Regex("(?i)\\shref\\s*=\\s*\"kindle:[^\"]*\""), "")
+
+        val rawParts = if (book.kf8) html.split(Regex("(?i)(?=<html\\b)"))
+        else html.split(Regex("(?i)<mbp:pagebreak\\s*/?>"))
+        val cleaned = rawParts.map(::cleanMobiPart).filter { it.isNotBlank() }
+
+        // Fold cover pages and tiny fragments into the next part; split giant ones.
+        val parts = mutableListOf<String>()
+        val pending = StringBuilder()
+        for (part in cleaned) {
+            pending.append(part).append('\n')
+            if (htmlToText(pending.toString()).length >= 1500) {
+                parts.addAll(splitLarge(pending.toString()))
+                pending.setLength(0)
+            }
+        }
+        if (pending.isNotBlank()) {
+            if (parts.isNotEmpty() && htmlToText(pending.toString()).length < 400) {
+                parts[parts.lastIndex] = parts.last() + pending
+            } else {
+                parts.addAll(splitLarge(pending.toString()))
+            }
+        }
+        if (parts.isEmpty()) throw IllegalStateException("This book has no readable text.")
+
+        dir.listFiles { f -> f.name.endsWith(".html") }?.forEach { it.delete() }
+        val chapters = parts.mapIndexed { i, part ->
+            val file = File(dir, "$i.html")
+            file.writeText(part)
+            ReaderChapter(chapterHeading(part) ?: "Part ${i + 1}", file.absolutePath)
+        }
+        val title = book.title.takeIf { it.isNotBlank() && !it.equals("Unknown", true) } ?: item.title
+        return FileDocument(title, chapters, dir.toURI().toString())
+    }
+
+    /** Strip the document shell (head, html/body tags, Mobipocket tags), keeping the body. */
+    private fun cleanMobiPart(part: String): String = part
+        .replace(Regex("(?is)<head\\b.*?</head>"), "")
+        .replace(Regex("(?is)<guide\\b.*?</guide>"), "")
+        .replace(Regex("(?i)<\\?xml[^>]*>|<!DOCTYPE[^>]*>"), "")
+        .replace(Regex("(?i)</?(html|body|mbp:[a-z]+)\\b[^>]*>"), "")
+        .trim()
+
+    /** Very long parts slow the page down; cut them at paragraph ends. */
+    private fun splitLarge(html: String, limit: Int = 120_000): List<String> {
+        if (html.length <= limit) return listOf(html)
+        val out = mutableListOf<String>()
+        var rest = html
+        while (rest.length > limit) {
+            val cut = rest.indexOf("</p>", limit * 3 / 4, ignoreCase = true)
+            if (cut < 0) break
+            out.add(rest.substring(0, cut + 4))
+            rest = rest.substring(cut + 4)
+        }
+        if (rest.isNotBlank()) out.add(rest)
+        return out
+    }
+
     // ---- FB2 -------------------------------------------------------------
 
     private fun openFb2(context: Context, item: LibraryItem): ReaderDocument {
@@ -386,12 +480,13 @@ object Reader {
     private class FileDocument(
         override val title: String,
         override val chapters: List<ReaderChapter>,
+        private val baseUrl: String? = null,
     ) : ReaderDocument {
         override suspend fun chapterPage(index: Int, style: ReaderStyle): ReaderPage =
             withContext(Dispatchers.IO) {
                 val chapter = chapters.getOrNull(index) ?: return@withContext ReaderPage("", null)
                 val body = File(chapter.href).takeIf { it.isFile }?.readText().orEmpty()
-                ReaderPage(decorate(body, style), null)
+                ReaderPage(decorate(body, style), baseUrl)
             }
 
         override suspend fun chapterText(index: Int): String = withContext(Dispatchers.IO) {

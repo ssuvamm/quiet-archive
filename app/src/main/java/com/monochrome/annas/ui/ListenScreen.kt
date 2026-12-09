@@ -107,7 +107,7 @@ fun ListenScreen(
             val anyPending = vm.audiobookCurrent != null || vm.audiobookQueue.isNotEmpty()
             if (!canMake && !anyPending) {
                 Spacer(Modifier.height(6.dp))
-                MonoLabel("Download an EPUB, FB2 or TXT book to make an audiobook", maxLines = 2)
+                MonoLabel("Download an EPUB, MOBI, FB2 or TXT book to make an audiobook", maxLines = 2)
             }
         }
 
@@ -158,7 +158,7 @@ fun ListenScreen(
                         when {
                             library.isEmpty() -> "Download a book first, then come back here to turn it into an audiobook."
                             pending.isNotEmpty() -> "Your audiobook will appear here as soon as it's ready."
-                            !canMake && pending.isEmpty() -> "Audiobooks are made from EPUB, FB2 or TXT books. Download one, then make it here."
+                            !canMake && pending.isEmpty() -> "Audiobooks are made from EPUB, MOBI, AZW3, FB2 or TXT books. Download one, then make it here."
                             else -> "Tap MAKE AN AUDIOBOOK to have this phone read one of your books aloud into an audio file."
                         },
                         action = if (library.isEmpty()) ({ PrimaryButton("FIND A BOOK", onFindBooks, icon = MonoIcons.Search) }) else null,

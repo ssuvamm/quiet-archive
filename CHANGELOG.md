@@ -4,6 +4,14 @@ All notable changes to Quiet Archive are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- The built-in reader now opens MOBI, AZW and AZW3 (Kindle) books, with
+  their images, and they can be read aloud or made into audiobooks.
+  DRM-protected copies show a clear message instead. DJVU still opens in
+  another app.
+
 ## [1.7.0] - 2026-12-09
 
 ### Added
